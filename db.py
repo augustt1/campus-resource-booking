@@ -30,6 +30,7 @@ MAX_PENDING_REQUESTS = 3
 # The campus is open all day, every day. Change these two numbers to
 # bring back fixed opening hours (for example 8 and 20).
 OPEN_HOUR, CLOSE_HOUR = 0, 24
+PARALLEL_READS = 2
 
 
 # ---------------- connection handling ----------------
@@ -38,6 +39,7 @@ OPEN_HOUR, CLOSE_HOUR = 0, 24
 _pool = None
 _pool_lock = threading.Lock()
 _POOL_MAX = 5
+_POOL_KEEP = PARALLEL_READS   # one ready connection for each read a page runs at the same time
 _MAX_ATTEMPTS = _POOL_MAX + 1
 
 
@@ -50,7 +52,10 @@ def _get_pool():
                 raise RuntimeError("DATABASE_URL is not set. Copy .env.example to .env and fill it in.")
             try:
                 _pool = ThreadedConnectionPool(
-                    1, _POOL_MAX, dsn=url, cursor_factory=RealDictCursor, connect_timeout=15,
+                    # Two are kept open and reused, because opening a connection to
+                    # Supabase takes far longer than a query. Only two, because Supabase
+                    # limits the total and every teammate's copy of the app holds its own.
+                    _POOL_KEEP, _POOL_MAX, dsn=url, cursor_factory=RealDictCursor, connect_timeout=15,
                     keepalives=1, keepalives_idle=30, keepalives_interval=10, keepalives_count=3,
                 )
             except psycopg2.Error:
@@ -326,6 +331,26 @@ def set_booking_status(bid, status):
         "UPDATE bookings SET status_id = (SELECT status_id FROM booking_statuses WHERE code = %s) WHERE booking_id = %s",
         (status, bid),
     )
+
+
+def slots_on(d):
+    """Every confirmed slot on one day, grouped by resource:
+    {resource_id: [{"start_time", "end_time", "user_name"}, ...]}.
+    One query for the whole Availability page, instead of one per resource."""
+    rows = _run(
+        """SELECT b.resource_id,
+                  to_char(b.start_time, 'HH24:MI') AS start_time,
+                  to_char(b.end_time, 'HH24:MI') AS end_time,
+                  p.first_name || ' ' || p.last_name AS user_name
+           FROM bookings b JOIN profiles p ON p.user_id = b.user_id
+           WHERE b.booking_date = %s AND b.status_id = 1
+           ORDER BY b.start_time""",
+        (d,), fetch="all",
+    )
+    by_resource = {}
+    for r in rows:
+        by_resource.setdefault(r["resource_id"], []).append(r)
+    return by_resource
 
 
 def slots_for(resource_id, d):

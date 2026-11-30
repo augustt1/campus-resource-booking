@@ -9,6 +9,7 @@
 # ------------------------------------------------------------
 import logging
 import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from urllib.parse import quote_plus
 
@@ -18,10 +19,10 @@ from fasthtml.common import *
 import auth
 from validation import parse_date, parse_time, parse_int, safe_kind, booking_error, resource_error, MAX_CAPACITY, MAX_NAME
 from db import (
-    OPEN_HOUR, CLOSE_HOUR, STATUSES, STATUS_LABELS, MAX_PENDING_REQUESTS, type_names, get_profile,
+    OPEN_HOUR, CLOSE_HOUR, PARALLEL_READS, STATUSES, STATUS_LABELS, MAX_PENDING_REQUESTS, type_names, get_profile,
     list_resources, get_resource, create_resource, update_resource, delete_resource,
     list_bookings, get_booking, has_clash, booked_resource_ids, create_booking,
-    set_booking_status, slots_for, bookings_on, my_overlaps, count_pending, list_pending, approve_booking,
+    set_booking_status, slots_for, slots_on, bookings_on, my_overlaps, count_pending, list_pending, approve_booking,
 )
 from analytics import (kpis, bookings_by_type, weekly_trend, most_booked, by_building,
                        today_snapshot, hourly_demand, deep_dive, clean_period, PERIODS, DAY_FILTERS)
@@ -256,10 +257,21 @@ def post(session, current_password: str = "", new_password: str = "", confirm_pa
 
 
 # ---------------- Dashboard ----------------
-def _week_chart(weeks=8, ahead=4):
+def _together(**jobs):
+    """Run several independent database reads at the same time and hand
+    back their results by name. Each read is a trip to Supabase, so a page
+    that needs six of them takes about half as long as doing them one
+    after another. Each uses one of the pool's ready connections, so
+    this never runs more at once than the pool keeps open."""
+    with ThreadPoolExecutor(max_workers=PARALLEL_READS) as pool:
+        running = {name: pool.submit(job) for name, job in jobs.items()}
+        return {name: task.result() for name, task in running.items()}
+
+
+def _week_chart(weeks=8, ahead=4, data=None):
     """Bookings per week as bars: the past weeks, this week (still in
     progress) and the coming weeks, which show what is already booked."""
-    data = weekly_trend(weeks, ahead)
+    data = data if data is not None else weekly_trend(weeks, ahead)
     return ColumnChart(
         data, soft_from=weeks - 1, links=[f'/reports/week/{w["start"]}' for w in data],
         tip=lambda lbl, v: f"Week of {lbl}<br><b>{v:g}</b> booking{'s' if v != 1 else ''}",
@@ -300,7 +312,7 @@ def _jump_form(day, view="week"):
     )
 
 
-def _busiest_card(days=30, which="all", page="/reports"):
+def _busiest_card(days=30, which="all", page="/reports", data=None):
     """Busiest times of day, with buttons to change the period and to
     look at weekdays or weekends only. `page` is where the buttons lead
     when JavaScript is off; with it on, only this card is redrawn."""
@@ -324,7 +336,7 @@ def _busiest_card(days=30, which="all", page="/reports"):
         cls="chip-row",
     )
     chart = ColumnChart(
-        hourly_demand(days, which), show_values=False, label_every=3, tip=tip,
+        data if data is not None else hourly_demand(days, which), show_values=False, label_every=3, tip=tip,
         links=[f"/reports/hour/{h}?days={days}&which={which}" for h in range(24)],
         note="Number of bookings running during each hour. Click a bar for the full breakdown.",
     )
@@ -334,8 +346,14 @@ def _busiest_card(days=30, which="all", page="/reports"):
 
 def _staff_overview(days=30, which="all"):
     """What a member of staff needs first: today, then the trend."""
-    t = today_snapshot()
-    waiting = len(list_pending())
+    days, which = clean_period(days, which)
+    got = _together(
+        today=today_snapshot, pending=list_pending,
+        weeks=lambda: weekly_trend(8, 4), hours=lambda: hourly_demand(days, which),
+        schedule=lambda: bookings_on(date.today()),
+    )
+    t = got["today"]
+    waiting = len(got["pending"])
     change = t["change"]
     trend = ("Same as the week before" if change == 0 else
              f'{"▲" if change > 0 else "▼"} {abs(change)} {"more" if change > 0 else "fewer"} than the week before')
@@ -353,7 +371,7 @@ def _staff_overview(days=30, which="all"):
 
     now = datetime.now().strftime("%H:%M")
     rows = []
-    for b in bookings_on(date.today()):
+    for b in got["schedule"]:
         running = b["status"] == "confirmed" and b["start_time"] <= now < b["end_time"]
         over = b["end_time"] <= now
         state = (Span("In use now", cls="badge confirmed") if running
@@ -365,8 +383,8 @@ def _staff_overview(days=30, which="all"):
                        Td(b["purpose"] or "—"), Td(state)))
     return [
         Card("Today on campus", tiles, hint=_pretty_date(date.today().isoformat(), "%A %d %B")),
-        Div(Card("Bookings per week", _week_chart(8), hint="Last 8 weeks and next 4"),
-            _busiest_card(days, which, page="/"),
+        Div(Card("Bookings per week", _week_chart(8, 4, got["weeks"]), hint="Last 8 weeks and next 4"),
+            _busiest_card(days, which, page="/", data=got["hours"]),
             cls="two-col"),
         Card("Today's schedule",
              DataTable(["Time", "Resource", "Booked by", "Purpose", ""], rows,
@@ -804,8 +822,9 @@ def get(session, d: str = "", rtype: str = ""):
         notices.append(Alert("Unknown resource type ignored; showing all types.", "warn"))
         rtype = ""
     rows = []
+    booked = slots_on(d)                        # one query for every resource's slots
     for r in list_resources(active_only=True, rtype=rtype):
-        slots = slots_for(r["resource_id"], d)
+        slots = booked.get(r["resource_id"], [])
         used = sum(_hours(s["start_time"], s["end_time"]) for s in slots)
         # Privacy: only staff see who made a booking. Students just see the slot is taken.
         slot_spans = [Span(f'{s["start_time"]}–{s["end_time"]} ' + (s["user_name"] if staff else "Booked"),
@@ -850,12 +869,17 @@ def get(session, days: str = "", which: str = ""):
     guard = staff_only(session, "/")
     if guard:
         return guard
-    k = kpis()
+    days, which = clean_period(days, which)
+    got = _together(
+        kpis=kpis, buildings=by_building, types=bookings_by_type,
+        weeks=lambda: weekly_trend(8, 4), hours=lambda: hourly_demand(days, which),
+    )
+    k = got["kpis"]
     today = date.today()
     buildings = [(b["label"] or "Unspecified", b["value"],
                   f'{b["cancelled"]} cancelled ({round((b["cancelled"] / b["value"]) * 100) if b["value"] else 0}%)',
                   f'/reports/building?name={quote_plus(b["label"])}' if b["label"] else None)
-                 for b in by_building()]
+                 for b in got["buildings"]]
     return Page(
         "Reports",
         Card("Service-level KPIs",
@@ -883,12 +907,12 @@ def get(session, days: str = "", which: str = ""):
                      cls="row-actions", style="margin-top:14px;gap:8px"),
                  ),
              hint="Open any week or month, past or future"),
-        Div(Card("Bookings per week", _week_chart(8), hint="Last 8 weeks and next 4"),
-            _busiest_card(days, which, page="/reports"),
+        Div(Card("Bookings per week", _week_chart(8, 4, got["weeks"]), hint="Last 8 weeks and next 4"),
+            _busiest_card(days, which, page="/reports", data=got["hours"]),
             cls="two-col"),
         Div(Card("Bookings by resource type",
                  HBarChart([(r["label"], r["value"], "", f'/reports/type?name={quote_plus(r["label"])}')
-                            for r in bookings_by_type()]), hint="All time"),
+                            for r in got["types"]]), hint="All time"),
             Card("Bookings by building", HBarChart(buildings), hint="All time"),
             cls="two-col"),
         subtitle="Service-level analytics for the last 30 days.",

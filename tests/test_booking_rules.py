@@ -399,3 +399,16 @@ def test_unknown_period_or_day_filter_falls_back_to_the_default():
     assert analytics.clean_period("365", "bank holidays") == (30, "all")
     assert analytics.clean_period("0", "weekends") == (0, "weekends")
     assert analytics.clean_period(None, None) == (30, "all")
+
+
+def test_slots_on_groups_a_days_confirmed_slots_by_resource(room, student_id):
+    """The Availability page reads the whole day in one query."""
+    db.create_booking(room["resource_id"], student_id, TOMORROW, "13:00", "14:00", "Later")
+    db.create_booking(room["resource_id"], student_id, TOMORROW, "09:00", "10:00", "Earlier")
+    db.create_booking(room["resource_id"], student_id, TOMORROW, "11:00", "12:00", "A request", status="pending")
+    mine = db.slots_on(TOMORROW)[room["resource_id"]]
+    assert [(s["start_time"], s["end_time"]) for s in mine] == [("09:00", "10:00"), ("13:00", "14:00")]
+    # the same slots the per-resource query gives
+    one = db.slots_for(room["resource_id"], TOMORROW)
+    assert [(s["start_time"], s["end_time"], s["user_name"]) for s in mine] == \
+           [(s["start_time"], s["end_time"], s["user_name"]) for s in one]
