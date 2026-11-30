@@ -21,6 +21,9 @@ sessions and group-work spaces). Built with Python, FastHTML and a Supabase
 - **One resource at a time** — a student who already holds a resource can ask
   for a second one at the same time, but it is a request that staff approve or
   decline. A request does not reserve the slot.
+- **Check in and out** — check in when you arrive (from 10 minutes before the
+  start) and out when you leave. Leaving early ends the booking there and
+  frees the rest of the slot for someone else. Staff see who has arrived.
 - **Availability** — free and booked slots per resource for any date. Only
   staff see who made a booking.
 - **Reports** (staff) — KPIs, bookings per week (past and upcoming), busiest

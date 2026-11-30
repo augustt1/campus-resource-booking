@@ -335,6 +335,66 @@ def test_an_ordinary_booking_cannot_be_approved_or_declined(client, sign_in_as, 
     assert changed.calls == []
 
 
+# ---------------- checking in and out ----------------
+def todays(owner, **changes):
+    """A confirmed booking for today that covers the whole day, so check-in is always open."""
+    return {**booking(owner), "booking_date": date.today().isoformat(), "start_time": "00:00",
+            "end_time": "24:00", "checked_in": None, "checked_out": None, "booked_end": None, **changes}
+
+
+def test_student_can_check_in_to_their_own_booking(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    saved = Recorder(True)
+    monkeypatch.setattr(main, "get_booking", lambda bid: todays("student-1"))
+    monkeypatch.setattr(main, "check_in", saved)
+    assert "Checked in to Camera Kit 1" in where(client.post("/bookings/7/checkin"))
+    assert saved.calls and saved.calls[0][0] == 7
+
+
+def test_student_cannot_check_in_to_someone_elses_booking(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    saved = Recorder(True)
+    monkeypatch.setattr(main, "get_booking", lambda bid: todays("someone-else"))
+    monkeypatch.setattr(main, "check_in", saved)
+    assert "only check in and out of your own" in where(client.post("/bookings/7/checkin"))
+    assert saved.calls == []
+
+
+def test_staff_can_check_someone_in_at_the_desk(client, sign_in_as, monkeypatch):
+    sign_in_as(STAFF)
+    saved = Recorder(True)
+    monkeypatch.setattr(main, "get_booking", lambda bid: todays("student-1"))
+    monkeypatch.setattr(main, "check_in", saved)
+    assert "Checked in to Camera Kit 1" in where(client.post("/bookings/7/checkin"))
+
+
+def test_checking_out_early_hands_the_rest_back(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    saved = Recorder(True)
+    monkeypatch.setattr(main, "get_booking", lambda bid: todays("student-1", checked_in="00:01"))
+    monkeypatch.setattr(main, "check_out", saved)
+    message = where(client.post("/bookings/7/checkout", data={"back": "/"}))
+    assert message.startswith("/?msg=Checked out of Camera Kit 1") and "now free for someone else" in message
+    bid, clock, new_end = saved.calls[0]
+    assert bid == 7 and new_end == clock                           # the booking ends when they left
+
+
+def test_cannot_check_out_without_checking_in(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    saved = Recorder(True)
+    monkeypatch.setattr(main, "get_booking", lambda bid: todays("student-1"))
+    monkeypatch.setattr(main, "check_out", saved)
+    assert "Check in first." in where(client.post("/bookings/7/checkout"))
+    assert saved.calls == []
+
+
+def test_check_in_never_redirects_somewhere_unexpected(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    monkeypatch.setattr(main, "get_booking", lambda bid: todays("student-1"))
+    monkeypatch.setattr(main, "check_in", Recorder(True))
+    assert where(client.post("/bookings/7/checkin", data={"back": "https://evil.example"})).startswith("/bookings?")
+
+
 def test_nonsense_form_values_do_not_crash(client, booking_form):
     r = client.post("/bookings/new", data={"resource_id": "abc", "booking_date": "soon",
                                            "start_time": "late", "end_time": ""})

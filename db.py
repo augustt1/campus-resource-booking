@@ -190,6 +190,9 @@ _BOOKING_SELECT = """
            to_char(b.start_time, 'HH24:MI') AS start_time,
            to_char(b.end_time, 'HH24:MI') AS end_time,
            b.purpose, s.code AS status,
+           to_char(b.checked_in, 'HH24:MI')  AS checked_in,
+           to_char(b.checked_out, 'HH24:MI') AS checked_out,
+           to_char(b.booked_end, 'HH24:MI')  AS booked_end,
            r.resource_name, r.building, r.room_code, t.name AS resource_type, t.icon,
            p.first_name || ' ' || p.last_name AS user_name, p.university_id
     FROM bookings b
@@ -322,6 +325,35 @@ def approve_booking(bid):
             "UPDATE bookings SET status_id = 1 WHERE booking_id = %s AND status_id = 5", (bid,)) == 1
     except errors.ExclusionViolation:
         return False
+
+
+# ---------------- checking in and out ----------------
+# People check in when they arrive and out when they leave. Leaving
+# early ends the booking there and then, which frees the resource for
+# whoever wants it next. The rules for WHEN this is allowed live in
+# validation.py; these two functions only save the result.
+def check_in(bid, clock):
+    """Record the arrival time ('10:02'). False if it was not a confirmed
+    booking still waiting to be checked into."""
+    return _run(
+        """UPDATE bookings SET checked_in = %s
+           WHERE booking_id = %s AND status_id = 1 AND checked_in IS NULL""",
+        (clock, bid)) == 1
+
+
+def check_out(bid, clock, new_end=None):
+    """Record the leaving time and mark the booking completed, which
+    releases the resource. new_end is the earlier finish when they left
+    before the booked end; the original end is kept in booked_end."""
+    if new_end:
+        return _run(
+            """UPDATE bookings SET checked_out = %s, booked_end = end_time, end_time = %s, status_id = 2
+               WHERE booking_id = %s AND status_id = 1 AND checked_in IS NOT NULL AND checked_out IS NULL""",
+            (clock, new_end, bid)) == 1
+    return _run(
+        """UPDATE bookings SET checked_out = %s, status_id = 2
+           WHERE booking_id = %s AND status_id = 1 AND checked_in IS NOT NULL AND checked_out IS NULL""",
+        (clock, bid)) == 1
 
 
 def set_booking_status(bid, status):

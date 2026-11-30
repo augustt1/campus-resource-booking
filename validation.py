@@ -104,3 +104,63 @@ def resource_error(resource_name, resource_type, capacity, is_active, valid_type
     if str(is_active) not in ("0", "1"):
         return "Choose a valid status."
     return None
+
+
+# ---------------- checking in and out ----------------
+CHECK_IN_OPENS = 10      # minutes before the start time that check-in opens
+
+
+def _mins(hhmm):
+    h, m = hhmm.split(":")
+    return int(h) * 60 + int(m)
+
+
+def _clock(minutes):
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def check_in_error(booking, now=None):
+    """Why this booking cannot be checked into right now, or None if it can."""
+    now = now or datetime.now()
+    if booking["status"] != "confirmed":
+        return "Only a confirmed booking can be checked into."
+    if booking.get("checked_in"):
+        return "This booking has already been checked into."
+    if booking["booking_date"] != now.date().isoformat():
+        return "You can only check in on the day of the booking."
+    clock = now.hour * 60 + now.minute
+    opens = max(_mins(booking["start_time"]) - CHECK_IN_OPENS, 0)
+    if clock < opens:
+        return f"Check-in opens at {_clock(opens)}, {CHECK_IN_OPENS} minutes before the booking starts."
+    if clock >= _mins(booking["end_time"]):
+        return "This booking has already finished."
+    return None
+
+
+def check_out_error(booking, now=None):
+    """Why this booking cannot be checked out of right now, or None if it can."""
+    now = now or datetime.now()
+    if booking["status"] != "confirmed" or booking.get("checked_out"):
+        return "This booking is not in use, so there is nothing to check out of."
+    if not booking.get("checked_in"):
+        return "Check in first."
+    if booking["booking_date"] != now.date().isoformat():
+        return "You can only check out on the day of the booking."
+    return None
+
+
+def early_finish(booking, now=None):
+    """If someone checks out now, the time their booking should end at
+    ('11:07'), or None when they stayed to the end. Never earlier than a
+    minute after the start, because a booking must have some length."""
+    now = now or datetime.now()
+    clock = now.hour * 60 + now.minute
+    start, end = _mins(booking["start_time"]), _mins(booking["end_time"])
+    if clock >= end:
+        return None
+    return _clock(max(clock, start + 1))
+
+
+def minutes_between(earlier, later):
+    """Whole minutes from one 'HH:MM' time to a later one (never negative)."""
+    return max(_mins(later) - _mins(earlier), 0)

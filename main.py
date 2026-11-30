@@ -17,12 +17,14 @@ from dotenv import load_dotenv
 from fasthtml.common import *
 
 import auth
+from validation import (check_in_error, check_out_error, early_finish, minutes_between,
+                        CHECK_IN_OPENS)
 from validation import parse_date, parse_time, parse_int, safe_kind, booking_error, resource_error, MAX_CAPACITY, MAX_NAME
 from db import (
     OPEN_HOUR, CLOSE_HOUR, PARALLEL_READS, STATUSES, STATUS_LABELS, MAX_PENDING_REQUESTS, type_names, get_profile,
     list_resources, get_resource, create_resource, update_resource, delete_resource,
     list_bookings, get_booking, has_clash, booked_resource_ids, create_booking,
-    set_booking_status, slots_for, slots_on, bookings_on, my_overlaps, count_pending, list_pending, approve_booking,
+    set_booking_status, slots_for, slots_on, bookings_on, check_in, check_out, my_overlaps, count_pending, list_pending, approve_booking,
 )
 from analytics import (kpis, bookings_by_type, weekly_trend, most_booked, by_building,
                        today_snapshot, hourly_demand, deep_dive, clean_period, PERIODS, DAY_FILTERS)
@@ -257,6 +259,36 @@ def post(session, current_password: str = "", new_password: str = "", confirm_pa
 
 
 # ---------------- Dashboard ----------------
+def _length(minutes):
+    """90 -> '1 hr 30 min'."""
+    hours, mins = divmod(minutes, 60)
+    return " ".join(x for x in (f"{hours} hr" if hours else "", f"{mins} min" if mins else "") if x) or "0 min"
+
+
+def _attendance(b):
+    """A short line about check-in for one booking, or None if there is nothing to say."""
+    if b.get("booked_end"):
+        back = minutes_between(b["end_time"], b["booked_end"])
+        return f'Left early at {b["checked_out"]}, {_length(back)} handed back'
+    if b.get("checked_out"):
+        return f'Checked in {b["checked_in"]}, out {b["checked_out"]}'
+    if b.get("checked_in"):
+        return f'Checked in at {b["checked_in"]}'
+    return None
+
+
+def _attendance_buttons(b, back="/bookings"):
+    """Check in / Check out buttons for a booking, when either is allowed right now."""
+    def button(action, label, style):
+        return Form(Button(label, cls=f"btn {style} btn-sm"), Hidden(name="back", value=back), method="post",
+                    action=f'/bookings/{b["booking_id"]}/{action}', style="display:inline")
+    if not check_in_error(b):
+        return [button("checkin", "Check in", "btn-primary")]
+    if not check_out_error(b):
+        return [button("checkout", "Check out", "btn-primary")]
+    return []
+
+
 def _together(**jobs):
     """Run several independent database reads at the same time and hand
     back their results by name. Each read is a trip to Supabase, so a page
@@ -359,7 +391,8 @@ def _staff_overview(days=30, which="all"):
              f'{"▲" if change > 0 else "▼"} {abs(change)} {"more" if change > 0 else "fewer"} than the week before')
     tiles = StatsRow(
         Stat("In use right now", t["in_use_now"], unit=f'of {t["resources"]}',
-             note="resources with a booking running", href="/availability"),
+             note=(f'{t["checked_in_now"]} checked in, {t["in_use_now"] - t["checked_in_now"]} not yet'
+                   if t["in_use_now"] else "resources with a booking running"), href="/availability"),
         Stat("Bookings today", t["bookings_today"],
              note=f'{t["still_to_come"]} still to come' if t["still_to_come"] else "none still to come"),
         Stat("Awaiting your approval", waiting,
@@ -374,13 +407,23 @@ def _staff_overview(days=30, which="all"):
     for b in got["schedule"]:
         running = b["status"] == "confirmed" and b["start_time"] <= now < b["end_time"]
         over = b["end_time"] <= now
-        state = (Span("In use now", cls="badge confirmed") if running
-                 else Span("Finished", cls="badge completed") if over or b["status"] != "confirmed"
-                 else Span("Later today", cls="badge inactive"))
+        if b["status"] == "no_show":
+            state = Span("No show", cls="badge no_show")
+        elif b.get("booked_end"):
+            state = Span("Left early", cls="badge completed")
+        elif b["status"] != "confirmed" or over:
+            state = Span("Finished", cls="badge completed")
+        elif running:
+            state = (Span("Checked in", cls="badge confirmed") if b.get("checked_in")
+                     else Span("Not checked in", cls="badge pending"))
+        else:
+            state = Span("Later today", cls="badge inactive")
+        attended = _attendance(b)
         rows.append(Tr(Td(f'{b["start_time"]}–{b["end_time"]}', style="font-variant-numeric:tabular-nums;white-space:nowrap"),
                        Cell(b["resource_name"], f'{b["building"]} {b["room_code"]}'),
                        Cell(b["user_name"], b["university_id"]),
-                       Td(b["purpose"] or "—"), Td(state)))
+                       Td(b["purpose"] or "—"),
+                       Td(state, Div(attended, cls="cell-sub", style="margin-top:4px") if attended else None)))
     return [
         Card("Today on campus", tiles, hint=_pretty_date(date.today().isoformat(), "%A %d %B")),
         Div(Card("Bookings per week", _week_chart(8, 4, got["weeks"]), hint="Last 8 weeks and next 4"),
@@ -418,6 +461,21 @@ def get(session, msg: str = "", kind: str = "info", days: str = "", which: str =
     ]
 
     blocks = [Alert(msg, kind)] if msg else []
+
+    # A booking that can be checked into or out of right now goes at the very top.
+    for b in upcoming:
+        buttons = _attendance_buttons(b, back="/")
+        if buttons:
+            arrived = b.get("checked_in")
+            blocks.append(Div(
+                Div(Strong(f'{b["resource_name"]}, {b["start_time"]}–{b["end_time"]}'),
+                    Div(f'You checked in at {arrived}. Check out when you leave, so the time you do not use '
+                        "is freed for someone else." if arrived else
+                        f'Your booking in {b["building"]} {b["room_code"]} is ready. Check in when you arrive.',
+                        style="margin-top:2px")),
+                Div(*buttons),
+                cls="alert ok" if arrived else "alert info", id="now-card",
+                style="display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap"))
 
     if is_staff(session):
         blocks += _staff_overview(days, which)
@@ -585,10 +643,15 @@ def get(session, msg: str = "", kind: str = "info"):
         ]
         if staff:
             cells.append(Cell(b["user_name"], b["university_id"]))
-        cells += [Td(b["purpose"] or "—"), Td(StatusBadge(b["status"]))]
+        attended = _attendance(b)
+        cells += [Td(b["purpose"] or "—"),
+                  Td(StatusBadge(b["status"]), Div(attended, cls="cell-sub", style="margin-top:4px") if attended else None)]
         if show_actions:
             pending = b["status"] == "pending"
-            buttons = [act(b, "cancelled", "Withdraw" if pending and not staff else "Cancel", "btn-danger")]
+            buttons = _attendance_buttons(b)
+            # Once someone has checked in, they finish by checking out rather than cancelling.
+            if not b.get("checked_in"):
+                buttons.append(act(b, "cancelled", "Withdraw" if pending and not staff else "Cancel", "btn-danger"))
             if staff and not pending:
                 buttons.append(act(b, "completed", "Complete", "btn-ghost"))
             cells.append(Td(Div(*buttons, cls="row-actions")))
@@ -773,6 +836,49 @@ def post(session, resource_id: str = "", booking_date: str = "", start_time: str
     return go("/bookings", "Booking confirmed.")
 
 
+def _attendance_target(session, bid):
+    """The booking someone is trying to check in or out of, if they may: it
+    must be their own, unless they are staff (who can do it at a front desk)."""
+    booking = get_booking(bid)
+    if not booking:
+        return None, "Booking not found."
+    if booking["user_id"] != current_user(session)["user_id"] and not is_staff(session):
+        return None, "You can only check in and out of your own bookings."
+    return booking, None
+
+
+@rt("/bookings/{bid}/checkin")
+def post(bid: int, session, back: str = "/bookings"):
+    back = back if back in ("/", "/bookings") else "/bookings"
+    booking, err = _attendance_target(session, bid)
+    err = err or check_in_error(booking)
+    if err:
+        return go(back, err, "error")
+    now = datetime.now().strftime("%H:%M")
+    if not check_in(bid, now):
+        return go(back, "This booking could not be checked into. Refresh and try again.", "error")
+    return go(back, f'Checked in to {booking["resource_name"]} at {now}. '
+                    "Remember to check out when you leave, so it can be used by someone else.")
+
+
+@rt("/bookings/{bid}/checkout")
+def post(bid: int, session, back: str = "/bookings"):
+    back = back if back in ("/", "/bookings") else "/bookings"
+    booking, err = _attendance_target(session, bid)
+    err = err or check_out_error(booking)
+    if err:
+        return go(back, err, "error")
+    now = datetime.now().strftime("%H:%M")
+    new_end = early_finish(booking)
+    if not check_out(bid, now, new_end):
+        return go(back, "This booking could not be checked out of. Refresh and try again.", "error")
+    if new_end:
+        freed = _length(minutes_between(new_end, booking["end_time"]))
+        return go(back, f'Checked out of {booking["resource_name"]} at {now}. Thank you: the remaining '
+                        f"{freed} is now free for someone else to book.")
+    return go(back, f'Checked out of {booking["resource_name"]} at {now}.')
+
+
 @rt("/bookings/{bid}/status")
 def post(bid: int, session, to: str = "cancelled"):
     user = current_user(session)
@@ -894,6 +1000,14 @@ def get(session, days: str = "", which: str = ""):
                  Stat("No-show rate", k["no_show_rate"], unit="%",
                       note=f'{k["no_show_bookings"]} not attended',
                       tone="warn" if k["no_show_rate"] > 8 else ""),
+             ),
+             StatsRow(
+                 Stat("Checked in", k["checked_in"], unit="bookings", note="the person confirmed they arrived"),
+                 Stat("Left early", k["left_early"], unit="bookings", note="checked out before the booked end"),
+                 Stat("Time handed back", f'{k["hours_handed_back"]:g}', unit="hours",
+                      note="freed for others by checking out early"),
+                 Stat("Typical early finish", _length(round(k["hours_handed_back"] * 60 / k["left_early"]))
+                      if k["left_early"] else "—", note="handed back per early check-out"),
              ), hint="Last 30 days"),
         Card("Browse by date",
              Div(Div(_jump_form(today, "week"),

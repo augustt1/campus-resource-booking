@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta
 import pytest
 
 import auth
+from validation import check_in_error, check_out_error, early_finish, minutes_between
 from validation import (
     booking_error, resource_error, parse_date, parse_time, parse_int, safe_kind,
 )
@@ -151,3 +152,59 @@ def test_strong_password_has_no_problems():
 ])
 def test_weak_password_reports_the_missing_rule(password, missing):
     assert missing in auth.password_problems(password)
+
+
+# ---------------- checking in and out ----------------
+def a_booking(**changes):
+    """A confirmed booking for 10:00-12:00 on TODAY (the tests' clock date)."""
+    return {"status": "confirmed", "booking_date": TODAY.isoformat(), "start_time": "10:00",
+            "end_time": "12:00", "checked_in": None, "checked_out": None, **changes}
+
+
+def at(hhmm):
+    h, m = hhmm.split(":")
+    return datetime(TODAY.year, TODAY.month, TODAY.day, int(h), int(m))
+
+
+@pytest.mark.parametrize("clock", ["09:50", "10:00", "10:45", "11:59"])
+def test_check_in_is_open_from_ten_minutes_before_until_the_end(clock):
+    assert check_in_error(a_booking(), at(clock)) is None
+
+
+def test_check_in_is_refused_too_early_and_says_when_it_opens():
+    assert "opens at 09:50" in check_in_error(a_booking(), at("09:49"))
+
+
+def test_check_in_is_refused_after_the_booking_has_finished():
+    assert "already finished" in check_in_error(a_booking(), at("12:00"))
+
+
+def test_check_in_is_only_for_today_and_only_once():
+    assert "on the day" in check_in_error(a_booking(booking_date=TOMORROW), at("10:00"))
+    assert "already been checked into" in check_in_error(a_booking(checked_in="10:01"), at("10:05"))
+
+
+@pytest.mark.parametrize("status", ["pending", "cancelled", "completed", "declined", "no_show"])
+def test_only_a_confirmed_booking_can_be_checked_into(status):
+    assert "Only a confirmed booking" in check_in_error(a_booking(status=status), at("10:00"))
+
+
+def test_check_out_needs_a_check_in_first():
+    assert check_out_error(a_booking(), at("10:30")) == "Check in first."
+    assert check_out_error(a_booking(checked_in="10:01"), at("10:30")) is None
+    assert "nothing to check out of" in check_out_error(a_booking(checked_in="10:01", checked_out="11:00"), at("11:30"))
+
+
+def test_leaving_early_ends_the_booking_at_the_time_they_left():
+    assert early_finish(a_booking(checked_in="10:01"), at("11:07")) == "11:07"
+    assert minutes_between("11:07", "12:00") == 53            # what is handed back
+
+
+def test_staying_to_the_end_changes_nothing():
+    assert early_finish(a_booking(checked_in="10:01"), at("12:00")) is None
+    assert early_finish(a_booking(checked_in="10:01"), at("12:30")) is None
+
+
+def test_checking_out_before_the_start_still_leaves_a_valid_booking():
+    """Checked in early at 09:55 and left at once: a booking must still have some length."""
+    assert early_finish(a_booking(checked_in="09:55"), at("09:56")) == "10:01"

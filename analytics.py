@@ -42,6 +42,11 @@ def kpis(days=30):
                   COUNT(*) FILTER (WHERE s.code = 'cancelled') AS cancelled,
                   COUNT(*) FILTER (WHERE s.code = 'no_show')   AS no_show,
                   COUNT(*) FILTER (WHERE s.code <> 'cancelled') AS kept,
+                  COUNT(*) FILTER (WHERE b.checked_in IS NOT NULL) AS checked_in,
+                  COUNT(*) FILTER (WHERE b.booked_end IS NOT NULL) AS left_early,
+                  COALESCE(SUM(EXTRACT(EPOCH FROM (b.booked_end - b.end_time)) / 3600)
+                           FILTER (WHERE b.booked_end IS NOT NULL), 0) AS handed_back,
+
                   COALESCE(SUM(EXTRACT(EPOCH FROM (b.end_time - b.start_time)) / 3600)
                            FILTER (WHERE s.code NOT IN ('cancelled', 'pending', 'declined')), 0) AS hours
            FROM bookings b JOIN booking_statuses s ON s.status_id = b.status_id
@@ -62,6 +67,8 @@ def kpis(days=30):
         "booked_hours": round(booked_hours, 1),
         "utilisation_rate": _pct(booked_hours, capacity_hours),
         "average_hours": round(booked_hours / kept, 1) if kept else 0.0,
+        "checked_in": row["checked_in"], "left_early": row["left_early"],
+        "hours_handed_back": round(float(row["handed_back"]), 1),
         "cancelled_bookings": row["cancelled"],
         "cancellation_rate": _pct(row["cancelled"], total),
         "no_show_bookings": row["no_show"],
@@ -155,6 +162,9 @@ def today_snapshot(now=None):
         f"""SELECT
               COUNT(*) FILTER (WHERE b.booking_date = %(today)s AND s.code = 'confirmed'
                                AND b.start_time <= %(clock)s AND b.end_time > %(clock)s) AS in_use,
+              COUNT(*) FILTER (WHERE b.booking_date = %(today)s AND s.code = 'confirmed'
+                               AND b.start_time <= %(clock)s AND b.end_time > %(clock)s
+                               AND b.checked_in IS NOT NULL) AS checked_in_now,
               COUNT(*) FILTER (WHERE b.booking_date = %(today)s AND s.code IN ('confirmed', 'completed')) AS today,
               COUNT(*) FILTER (WHERE b.booking_date = %(today)s AND s.code = 'confirmed'
                                AND b.start_time > %(clock)s) AS to_come,
@@ -168,7 +178,7 @@ def today_snapshot(now=None):
     )
     resources = _run("SELECT COUNT(*) AS n FROM resources WHERE is_active", fetch="one")["n"]
     return {
-        "in_use_now": row["in_use"], "resources": resources,
+        "in_use_now": row["in_use"], "checked_in_now": row["checked_in_now"], "resources": resources,
         "bookings_today": row["today"], "still_to_come": row["to_come"],
         "last_7_days": row["last_7"], "previous_7_days": row["prev_7"],
         "change": row["last_7"] - row["prev_7"],

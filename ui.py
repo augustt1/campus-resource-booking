@@ -78,7 +78,7 @@ tr:hover{background:#fcfcfd;}
 .badge.declined{background:#fdecee;color:var(--risk);}
 .badge.inactive{background:#eceef5;color:var(--muted);}
 .btn{display:inline-block;padding:9px 16px;border-radius:8px;border:1px solid transparent;
-font-size:14px;font-weight:600;cursor:pointer;font-family:inherit;}
+font-size:14px;font-weight:600;cursor:pointer;font-family:inherit;white-space:nowrap;}
 .btn-primary{background:var(--primary);color:#fff;}
 .btn-ghost{background:#fff;border-color:var(--border);color:var(--dark);}
 .btn-danger{background:#fff;border-color:#f3c2c7;color:var(--risk);}

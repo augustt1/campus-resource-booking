@@ -412,3 +412,52 @@ def test_slots_on_groups_a_days_confirmed_slots_by_resource(room, student_id):
     one = db.slots_for(room["resource_id"], TOMORROW)
     assert [(s["start_time"], s["end_time"], s["user_name"]) for s in mine] == \
            [(s["start_time"], s["end_time"], s["user_name"]) for s in one]
+
+
+# ---------------- checking in and out ----------------
+def _mine(room):
+    return [b for b in db.list_bookings(upcoming=None) if b["resource_id"] == room["resource_id"]][0]
+
+
+def test_check_in_is_recorded_once(room, student_id):
+    db.create_booking(room["resource_id"], student_id, date.today().isoformat(), "10:00", "12:00", "Study")
+    bid = _mine(room)["booking_id"]
+    assert db.check_in(bid, "10:02") is True
+    assert db.get_booking(bid)["checked_in"] == "10:02"
+    assert db.check_in(bid, "10:30") is False                      # already checked in
+    assert db.get_booking(bid)["checked_in"] == "10:02"
+
+
+def test_checking_out_early_frees_the_resource_and_keeps_what_was_booked(room, student_id):
+    today = date.today().isoformat()
+    db.create_booking(room["resource_id"], student_id, today, "10:00", "12:00", "Study")
+    bid = _mine(room)["booking_id"]
+    assert db.has_clash(room["resource_id"], today, "11:30", "12:00") is True
+    db.check_in(bid, "10:02")
+    assert db.check_out(bid, "11:07", new_end="11:07") is True
+    b = db.get_booking(bid)
+    assert (b["status"], b["end_time"], b["booked_end"], b["checked_out"]) == ("completed", "11:07", "12:00", "11:07")
+    # the rest of the slot can now be booked by someone else
+    assert db.has_clash(room["resource_id"], today, "11:30", "12:00") is False
+    assert db.create_booking(room["resource_id"], student_id, today, "11:30", "12:00", "Next person") is True
+    assert db.check_out(bid, "11:20", new_end="11:20") is False     # cannot check out twice
+
+
+def test_check_out_without_checking_in_is_refused(room, student_id):
+    db.create_booking(room["resource_id"], student_id, date.today().isoformat(), "10:00", "12:00", "Study")
+    bid = _mine(room)["booking_id"]
+    assert db.check_out(bid, "11:00", new_end="11:00") is False
+    assert db.get_booking(bid)["status"] == "confirmed"
+
+
+def test_reports_count_check_ins_and_the_time_handed_back(room, student_id):
+    before = analytics.kpis()
+    db.create_booking(room["resource_id"], student_id, date.today().isoformat(), "10:00", "12:00", "Study")
+    bid = _mine(room)["booking_id"]
+    db.check_in(bid, "10:02")
+    db.check_out(bid, "11:30", new_end="11:30")
+    after = analytics.kpis()
+    assert after["checked_in"] == before["checked_in"] + 1
+    assert after["left_early"] == before["left_early"] + 1
+    assert after["hours_handed_back"] == round(before["hours_handed_back"] + 0.5, 1)
+    assert after["booked_hours"] == round(before["booked_hours"] + 1.5, 1)     # only the time actually used

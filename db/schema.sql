@@ -82,6 +82,13 @@ create table if not exists bookings (
     status_id     smallint not null default 1 references booking_statuses (status_id),
     created_at    timestamptz not null default now(),
 
+    -- Check-in and check-out (campus clock time). When someone leaves
+    -- early, end_time becomes the time they left and booked_end keeps
+    -- what they originally booked, so the hours handed back can be reported.
+    checked_in    time,
+    checked_out   time,
+    booked_end    time,
+
     constraint bookings_end_after_start check (end_time > start_time),
 
     -- No double-booking, enforced by the database itself: two CONFIRMED
@@ -93,6 +100,11 @@ create table if not exists bookings (
         tsrange(booking_date + start_time, booking_date + end_time) with &&
     ) where (status_id = 1)
 );
+
+-- For a database created before check-in existed: add the columns.
+alter table bookings add column if not exists checked_in  time;
+alter table bookings add column if not exists checked_out time;
+alter table bookings add column if not exists booked_end  time;
 
 create index if not exists idx_bookings_resource_date on bookings (resource_id, booking_date);
 create index if not exists idx_bookings_user          on bookings (user_id);
