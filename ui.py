@@ -43,15 +43,25 @@ justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap;}
 .card-hint{color:var(--muted);font-size:13px;}
 .card-body{padding:20px;}
 .card-body.flush{padding:0;}
-.stats-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));
-gap:14px;margin-bottom:22px;}
-.stat{background:#fff;border:1px solid var(--border);border-radius:12px;padding:16px 18px;}
-.stat .icon{font-size:20px;}
-.stat .number{font-size:28px;font-weight:800;letter-spacing:-1px;margin:4px 0 0;}
-.stat .label{font-weight:600;font-size:14px;}
-.stat .note{color:var(--muted);font-size:12px;margin-top:2px;}
-.stat.ok .number{color:var(--ok);} .stat.warn .number{color:var(--warn);}
-.stat.risk .number{color:var(--risk);}
+.stats-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;}
+.stat{display:block;background:#fff;border:1px solid var(--border);border-radius:12px;padding:16px 18px;
+transition:border-color .15s ease,box-shadow .15s ease;}
+a.stat:hover{border-color:#c9c9d3;box-shadow:0 2px 10px rgba(27,27,31,.06);}
+a.stat:focus-visible{outline:none;border-color:var(--primary);box-shadow:0 0 0 4px rgba(196,30,46,.14);}
+.stat .label{margin:0;font-size:13px;font-weight:600;color:var(--muted);}
+.stat .number{margin:6px 0 2px;font-size:30px;font-weight:800;letter-spacing:-1px;line-height:1.1;
+font-variant-numeric:tabular-nums;}
+.stat .number.words{font-size:18px;letter-spacing:-.2px;line-height:1.25;min-height:33px;
+display:flex;align-items:center;}
+.stat .number small{font-size:15px;font-weight:600;letter-spacing:0;color:var(--muted);margin-left:4px;}
+.stat .note{margin:0;font-size:12px;color:var(--muted);}
+.stat .note.up{color:var(--ok);font-weight:600;} .stat .note.down{color:var(--risk);font-weight:600;}
+.stat.warn{border-color:#f1dca3;background:#fffcf3;}
+.stat.warn .number{color:#8a5a00;}
+.two-col{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px;}
+.two-col>.card{margin-bottom:22px;}
+@media(max-width:900px){.stats-row{grid-template-columns:repeat(2,minmax(0,1fr));}.two-col{grid-template-columns:1fr;gap:0;}}
+@media(max-width:480px){.stats-row{grid-template-columns:1fr;}}
 table{width:100%;border-collapse:collapse;font-size:14px;}
 th,td{padding:11px 16px;text-align:left;border-bottom:1px solid var(--border);vertical-align:middle;}
 th{background:#fafafc;font-size:12px;text-transform:uppercase;letter-spacing:.5px;color:var(--muted);}
@@ -59,11 +69,13 @@ tr:last-child td{border-bottom:none;}
 tr:hover{background:#fcfcfd;}
 .table-wrap{overflow-x:auto;}
 .cell-main{font-weight:600;} .cell-sub{color:var(--muted);font-size:12px;}
-.badge{display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;}
+.badge{display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap;}
 .badge.confirmed{background:#e7f5ec;color:var(--ok);}
 .badge.completed{background:#eceef5;color:#4a4a5a;}
 .badge.cancelled{background:#fdecee;color:var(--risk);}
 .badge.no_show{background:#fff4e0;color:var(--warn);}
+.badge.pending{background:#fff4e0;color:#8a5a00;}
+.badge.declined{background:#fdecee;color:var(--risk);}
 .badge.inactive{background:#eceef5;color:var(--muted);}
 .btn{display:inline-block;padding:9px 16px;border-radius:8px;border:1px solid transparent;
 font-size:14px;font-weight:600;cursor:pointer;font-family:inherit;}
@@ -154,32 +166,123 @@ transition:background-color .12s ease,border-color .12s ease,color .12s ease;}
 .dp-foot button{border:none;background:transparent;color:var(--primary);font:600 13px/1 inherit;
 font-family:inherit;padding:8px 10px;border-radius:8px;cursor:pointer;}
 .dp-foot button:hover{background:rgba(196,30,46,.08);}
+.rp{grid-column:1/-1;border:none;margin:0;padding:0;min-width:0;}
+.rp-top{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px;}
+.rp-title{font-size:13px;font-weight:600;}
+.rp-summary{font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums;}
+.rp-chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:16px;}
+.chip{padding:7px 13px;border:1px solid var(--border);border-radius:999px;background:#fff;color:var(--muted);
+font:600 13px/1.2 inherit;font-family:inherit;cursor:pointer;
+transition:background-color .12s ease,border-color .12s ease,color .12s ease;}
+.chip:hover{border-color:#c9c9d3;color:var(--dark);}
+.chip:focus-visible{outline:2px solid var(--primary);outline-offset:2px;}
+.chip[aria-pressed=true],.chip[aria-current=true]{background:var(--primary);border-color:var(--primary);color:#fff;}
+a.chip{display:inline-block;}
+.chip-row{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center;margin-bottom:18px;}
+.chip-group{display:flex;flex-wrap:wrap;gap:6px;}
+.chip-group+.chip-group{padding-left:18px;border-left:1px solid var(--border);}
+@media(max-width:600px){.chip-group+.chip-group{padding-left:0;border-left:none;}}
+.chip-row .chip{padding:6px 12px;}
+#busiest{transition:opacity .15s ease;} #busiest.loading{opacity:.55;}
+.rp-group{margin-bottom:18px;} .rp-group:last-child{margin-bottom:0;}
+.rp-group-head{display:flex;align-items:baseline;gap:8px;margin:0 0 8px;font-size:12px;font-weight:600;
+text-transform:uppercase;letter-spacing:.5px;color:var(--muted);}
+.rp-group-head .count{font-weight:500;text-transform:none;letter-spacing:0;font-variant-numeric:tabular-nums;}
+.rp-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px;}
+.rp-card{position:relative;display:flex;align-items:flex-start;gap:12px;padding:12px 14px;min-width:0;
+border:1px solid var(--border);border-radius:12px;background:#fff;cursor:pointer;
+transition:border-color .15s ease,box-shadow .15s ease,background-color .15s ease;}
+.rp-card:hover{border-color:#c9c9d3;}
+.rp-card input{position:absolute;width:1px;height:1px;margin:0;opacity:0;pointer-events:none;}
+.rp-card:has(input:focus-visible){border-color:var(--primary);box-shadow:0 0 0 4px rgba(196,30,46,.14);}
+.rp-card:has(input:checked){border-color:var(--primary);background:#fff8f8;box-shadow:inset 0 0 0 1px var(--primary);}
+.rp-card:has(input:checked):has(input:focus-visible){box-shadow:inset 0 0 0 1px var(--primary),0 0 0 4px rgba(196,30,46,.14);}
+.rp-icon{flex:none;width:36px;height:36px;display:grid;place-items:center;border-radius:10px;
+background:var(--bg);font-size:18px;}
+.rp-card:has(input:checked) .rp-icon{background:#fdecee;}
+.rp-text{min-width:0;flex:1;}
+.rp-name{font-weight:600;font-size:14px;line-height:1.3;}
+.rp-meta{font-size:12px;color:var(--muted);line-height:1.45;}
+.nowrap{white-space:nowrap;}
+.rp-state{flex:none;font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;
+background:#e7f5ec;color:var(--ok);white-space:nowrap;}
+.rp-card.taken{background:#fafafc;cursor:not-allowed;}
+.rp-card.taken:hover{border-color:var(--border);}
+.rp-card.taken .rp-name,.rp-card.taken .rp-meta{color:#a2a2ad;}
+.rp-card.taken .rp-icon{opacity:.5;}
+.rp-card.taken .rp-state{background:#eceef5;color:var(--muted);}
+.held{white-space:nowrap;}
+.row-actions{display:flex;flex-wrap:wrap;align-items:center;gap:4px;}
+.row-actions form{margin:0;}
+.held+.held{margin-top:8px;}
+.cell-sub{font-variant-numeric:tabular-nums;}
+.overlap{grid-column:1/-1;margin:0;}
+.overlap strong{display:block;margin-bottom:2px;}
+.rp-none{padding:18px;border:1px dashed var(--border);border-radius:12px;color:var(--muted);font-size:14px;text-align:center;}
+@media(prefers-reduced-motion:reduce){.rp-card,.chip{transition:none;}}
 .listing-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;}
 .listing{background:#fff;border:1px solid var(--border);border-radius:12px;padding:18px;}
 .listing .icon{font-size:24px;} .listing h4{margin:8px 0 2px;font-size:16px;}
 .listing .meta{color:var(--muted);font-size:13px;}
 .listing .body{font-size:14px;margin:10px 0;}
 .listing .price{font-weight:800;color:var(--primary);}
-.chart{width:100%;}
 .chart-empty{padding:40px 20px;text-align:center;color:var(--muted);font-size:14px;}
-.chart-bar{display:flex;align-items:flex-end;gap:14px;height:220px;padding:22px 4px 0;
-border-bottom:1px solid var(--border);}
-.bar-col{flex:1;display:flex;flex-direction:column;justify-content:flex-end;height:100%;text-align:center;}
-.bar-fill{position:relative;border-radius:6px 6px 0 0;
-background:linear-gradient(180deg,var(--primary) 0%,rgba(196,30,46,.5) 100%);}
-.bar-value{position:absolute;top:-20px;left:0;right:0;font-size:12px;font-weight:700;}
-.bar-label{margin-top:8px;font-size:12px;color:var(--muted);}
-.chart-line{width:100%;height:auto;display:block;}
-.line-path{fill:none;stroke:var(--primary);stroke-width:2.5;stroke-linejoin:round;}
-.line-area{fill:rgba(196,30,46,.10);stroke:none;}
-.line-dot{fill:#fff;stroke:var(--primary);stroke-width:2;}
-.line-axis{stroke:var(--border);stroke-width:1;}
-.line-label{font-size:11px;fill:#6b6b76;}
-.chart-note{margin-top:8px;font-size:12px;color:var(--muted);text-align:right;}
+.cols{position:relative;display:flex;align-items:stretch;gap:var(--gap,10px);padding-left:30px;}
+.cols-grid{position:absolute;left:30px;right:0;top:20px;height:170px;pointer-events:none;}
+.cols-grid i{position:absolute;left:0;right:0;border-top:1px solid #efeff3;}
+.cols-grid i span{position:absolute;right:calc(100% + 8px);top:-8px;font-size:11px;line-height:16px;
+font-style:normal;color:var(--muted);font-variant-numeric:tabular-nums;}
+.cols-grid i.base{border-top-color:var(--border);}
+.col{position:relative;flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;}
+.col-plot{position:relative;width:100%;height:190px;display:flex;align-items:flex-end;justify-content:center;}
+.col-bar{position:relative;width:100%;max-width:38px;min-height:2px;border-radius:4px 4px 0 0;
+background:var(--primary);transition:opacity .12s ease;}
+.col.soft .col-bar{background:#e9a3aa;}
+.col.zero .col-bar{background:var(--border);}
+.cols:hover .col-bar{opacity:.45;} .cols .col:hover .col-bar{opacity:1;}
+.col-value{position:absolute;left:50%;bottom:calc(100% + 4px);transform:translateX(-50%);
+font-size:12px;font-weight:700;color:var(--dark);font-variant-numeric:tabular-nums;white-space:nowrap;}
+.col-label{height:18px;margin-top:8px;font-size:11px;line-height:18px;color:var(--muted);white-space:nowrap;
+font-variant-numeric:tabular-nums;}
+.col-tip{position:absolute;left:50%;bottom:calc(100% + 8px);transform:translateX(-50%);z-index:5;
+padding:6px 9px;border-radius:8px;background:var(--dark);color:#fff;font-size:12px;line-height:1.35;
+white-space:nowrap;pointer-events:none;opacity:0;transition:opacity .12s ease;}
+.col-tip b{font-variant-numeric:tabular-nums;}
+.col:hover .col-tip{opacity:1;}
+.col:first-child .col-tip{left:0;transform:none;} .col:last-child .col-tip{left:auto;right:0;transform:none;}
+.chart-note{margin-top:10px;font-size:12px;color:var(--muted);}
+.chart-note .key{display:inline-block;width:10px;height:10px;border-radius:3px;background:#e9a3aa;
+margin-right:6px;vertical-align:-1px;}
+.hbars{display:grid;grid-template-columns:minmax(110px,max-content) minmax(0,1fr) max-content;
+align-items:center;column-gap:14px;row-gap:12px;}
+.hbar-label{font-size:14px;font-weight:600;}
+.hbar-row{display:contents;}
+a.hbar-row:hover .hbar-label{color:var(--primary);text-decoration:underline;}
+a.hbar-row:hover .hbar-track{background:#ececf1;}
+a.hbar-row:focus-visible .hbar-label{outline:2px solid var(--primary);outline-offset:3px;border-radius:4px;}
+a.col.link{cursor:pointer;}
+a.col.link:focus-visible{outline:2px solid var(--primary);outline-offset:2px;border-radius:6px;}
+a.col.link:hover .col-label{color:var(--dark);font-weight:600;}
+.col-more{opacity:.7;font-size:11px;}
+.period-nav{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px;margin-bottom:22px;}
+.period-nav .btn{height:46px;display:inline-flex;align-items:center;}
+.period-nav .field{min-width:210px;}
+.period-nav .spacer{flex:1;}
+.back-link{display:inline-flex;align-items:center;gap:6px;margin-bottom:14px;font-size:14px;font-weight:600;color:var(--muted);}
+.back-link:hover{color:var(--primary);}
+.stats-row+.stats-row{margin-top:14px;}
+.hbar-track{height:14px;border-radius:0 4px 4px 0;background:#f3f3f6;}
+.hbar-fill{height:100%;min-width:2px;border-radius:0 4px 4px 0;background:var(--primary);}
+.hbar-value{font-size:14px;font-weight:700;font-variant-numeric:tabular-nums;text-align:right;}
+.hbar-value small{display:block;font-size:12px;font-weight:400;color:var(--muted);}
+@media(max-width:600px){.cols{--gap:4px;}.col-value{font-size:11px;}}
+@media(prefers-reduced-motion:reduce){.col-bar,.col-tip,.stat{transition:none;}}
 .slot{display:inline-block;background:#fdecee;color:var(--risk);border-radius:6px;
 padding:3px 9px;font-size:12px;margin:2px 4px 2px 0;font-weight:600;}
 .slot.free{background:#e7f5ec;color:var(--ok);}
 .filters{display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;}
+.filters+.card{margin-top:22px;}
+.filters .btn{height:46px;}
 .profile-slot{margin-left:auto;position:relative;}
 .profile{position:relative;}
 .profile>summary{list-style:none;display:flex;align-items:center;gap:9px;padding:4px 10px 4px 4px;
@@ -224,7 +327,7 @@ background:transparent;color:var(--dark);font:500 14px/1.3 inherit;font-family:i
 .detail-list dt:last-of-type,.detail-list dd:last-of-type{border-bottom:none;}
 @media(max-width:600px){.profile-name{display:none}.detail-list{grid-template-columns:1fr}
 .detail-list dt{border-bottom:none;padding-bottom:0}.rules{columns:1}}
-@media(max-width:768px){.chart-bar{gap:8px}.bar-label{font-size:10px}.page-header h1{font-size:24px}}
+@media(max-width:768px){.page-header h1{font-size:24px}}
 """
 
 # ---------------- Date and time pickers (small progressive enhancement) ----------------
@@ -391,6 +494,13 @@ PICKER_JS = r"""
     var step = input.step ? Math.max(5, Math.round(Number(input.step) / 60)) : 30;
     // data-after="other_field_id": times at or before that field's value are unavailable
     var after = input.dataset.after ? document.getElementById(input.dataset.after) : null;
+    // data-future-on="date_field_id": when that date is today, times already gone are unavailable
+    var dateField = input.dataset.futureOn ? document.getElementById(input.dataset.futureOn) : null;
+    function nowFloor() {
+      if (!dateField || dateField.value !== iso(new Date())) return -1;
+      var n = new Date();
+      return n.getHours() * 60 + n.getMinutes();
+    }
 
     function paint(api) {
       var pop = api.pop;
@@ -401,11 +511,12 @@ PICKER_JS = r"""
       pop.append(head);
       var grid = el('div', 'dp-times');
       var floor = (after && after.value) ? mins(after.value) : -1;
+      var gone = nowFloor();
       for (var m = lo; m <= hi; m += step) {
         var t = hhmm(m);
         var b = el('button', 'dp-time' + (t === input.value ? ' sel' : ''), t);
         b.dataset.time = t;
-        if (m <= floor) b.disabled = true;
+        if (m <= floor || m < gone) b.disabled = true;
         grid.append(b);
       }
       grid.onclick = function (e) {
@@ -416,6 +527,18 @@ PICKER_JS = r"""
     }
 
     attach(input, CLOCK, function () { return input.value || 'Select time'; }, paint);
+
+    // Switching the date to today: move a start time that has already gone to the next free slot.
+    if (dateField) {
+      dateField.addEventListener('change', function () {
+        var gone = nowFloor();
+        if (gone < 0 || !input.value || mins(input.value) >= gone) return;
+        var next = Math.ceil(gone / step) * step;
+        if (next > hi) return;                 // nothing left today; the server explains on submit
+        input.value = hhmm(next);
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    }
 
     // Keep the pair valid: if the earlier field moves past this one, push this one on.
     if (after) {
@@ -437,6 +560,26 @@ PICKER_JS = r"""
 })();
 """
 
+# ---------------- Busiest times: change the period without reloading ----------------
+# The period and day buttons are ordinary links, so they work without
+# JavaScript (the page reloads). With it, only the chart card is swapped.
+BUSIEST_JS = r"""
+document.addEventListener('click', function (e) {
+  var link = e.target.closest('#busiest a.chip');
+  if (!link || !link.dataset.fragment) return;
+  e.preventDefault();
+  var card = document.getElementById('busiest');
+  card.classList.add('loading');
+  fetch(link.dataset.fragment, { headers: { Accept: 'text/html' } })
+    .then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); })
+    .then(function (html) {
+      card.outerHTML = html;
+      history.replaceState(null, '', link.getAttribute('href'));
+    })
+    .catch(function () { window.location = link.href; });   // fall back to a normal page load
+});
+"""
+
 # ---------------- Profile menu ----------------
 # Closes the profile drop-down when you click elsewhere or press Escape.
 MENU_JS = r"""
@@ -450,6 +593,88 @@ document.addEventListener('keydown', function (e) {
   document.querySelectorAll('details.profile[open]').forEach(function (d) {
     d.removeAttribute('open');
     d.querySelector('summary').focus();
+  });
+});
+"""
+
+
+# ---------------- Resource chooser on the booking form ----------------
+# Filters the cards by type and, whenever the date or times change, asks
+# the server which resources are taken and greys those out. Without
+# JavaScript the cards are plain radio buttons and the server still
+# refuses a double booking.
+RESOURCE_JS = r"""
+document.addEventListener('DOMContentLoaded', function () {
+  var rp = document.querySelector('.rp');
+  if (!rp) return;
+  var cards = Array.prototype.slice.call(rp.querySelectorAll('.rp-card'));
+  var groups = Array.prototype.slice.call(rp.querySelectorAll('.rp-group'));
+  var chips = Array.prototype.slice.call(rp.querySelectorAll('.chip'));
+  var summary = rp.querySelector('.rp-summary');
+  var form = rp.closest('form');
+  var fields = ['booking_date', 'start_time', 'end_time'].map(function (n) { return form.elements[n]; });
+
+  function count() {
+    var free = 0;
+    groups.forEach(function (g) {
+      var all = g.querySelectorAll('.rp-card').length;
+      var open = g.querySelectorAll('.rp-card:not(.taken)').length;
+      free += open;
+      g.querySelector('.count').textContent = open + ' of ' + all + ' free';
+    });
+    summary.textContent = free + ' of ' + cards.length + ' free at this time';
+  }
+
+  function mark(taken) {
+    cards.forEach(function (c) {
+      var input = c.querySelector('input');
+      var isTaken = taken.indexOf(Number(input.value)) !== -1;
+      c.classList.toggle('taken', isTaken);
+      input.disabled = isTaken;
+      if (isTaken) input.checked = false;
+      c.querySelector('.rp-state').textContent = isTaken ? 'Booked' : 'Free';
+    });
+    count();
+  }
+
+  // Already holding something at this time? Then this is a request, not a booking.
+  var notice = document.getElementById('overlap-notice');
+  var submit = document.getElementById('submit-booking');
+  var purpose = form.elements['purpose'];
+  function needsApproval(mineNow) {
+    var yes = mineNow.length > 0;
+    if (notice) {
+      notice.hidden = !yes;
+      notice.querySelector('.overlap-list').textContent = mineNow.join(', ');
+    }
+    if (submit) submit.textContent = yes ? 'Request booking' : 'Confirm booking';
+    if (purpose) purpose.required = yes;
+  }
+  if (notice && purpose) purpose.required = !notice.hidden;
+
+  var latest = 0;
+  function refresh() {
+    var q = new URLSearchParams();
+    fields.forEach(function (f) { q.set(f.name, f.value); });
+    var mine = ++latest;
+    fetch('/bookings/taken?' + q.toString(), { headers: { Accept: 'application/json' } })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        if (!data || mine === undefined || mine !== latest) return;
+        mark(data.booked);
+        needsApproval(data.mine || []);
+      })
+      .catch(function () {});   // offline: the server still checks on submit
+  }
+  fields.forEach(function (f) { if (f) f.addEventListener('change', refresh); });
+
+  rp.querySelector('.rp-chips').hidden = false;
+  chips.forEach(function (chip) {
+    chip.addEventListener('click', function () {
+      chips.forEach(function (c) { c.setAttribute('aria-pressed', String(c === chip)); });
+      var type = chip.dataset.type;
+      groups.forEach(function (g) { g.hidden = !!type && g.dataset.type !== type; });
+    });
   });
 });
 """
@@ -525,30 +750,36 @@ def Empty(title, message="", icon="🗂️"):
     return Div(Span(icon, cls="icon"), H4(title), P(message, cls="muted"), cls="empty")
 
 
-def Card(title, *content, hint=None, flush=False):
+def Card(title, *content, hint=None, flush=False, id=None):
     return Div(
         Div(H3(title), Span(hint, cls="card-hint") if hint else None, cls="card-head"),
         Div(*content, cls="card-body flush" if flush else "card-body"),
-        cls="card",
+        cls="card", id=id,
     )
 
 
-def StatItem(icon, value, unit="", label="", note="", tone=""):
-    return Div(
-        Span(icon, cls="icon"),
-        P(f"{value}{unit}", cls="number"),
+def Stat(label, value, unit="", note="", tone="", note_tone="", href=None):
+    """One headline figure: what it is, the number, and a line of context.
+    Pass href to make the whole tile a link."""
+    body = [
         P(label, cls="label"),
-        P(note, cls="note") if note else None,
-        cls=f"stat {tone}".strip(),
-    )
+        # A name rather than a figure is set smaller, so it fits the tile.
+        P(str(value), Small(unit) if unit else None, cls="number words" if len(str(value)) > 7 else "number"),
+        P(note, cls=f"note {note_tone}".strip()) if note else None,
+    ]
+    cls = f"stat {tone}".strip()
+    return A(*body, href=href, cls=cls) if href else Div(*body, cls=cls)
 
 
 def StatsRow(*items):
     return Div(*items, cls="stats-row")
 
 
+STATUS_TEXT = {"pending": "Awaiting approval", "no_show": "No show"}
+
+
 def StatusBadge(status):
-    return Span(status.replace("_", " ").title(), cls=f"badge {status}")
+    return Span(STATUS_TEXT.get(status, status.replace("_", " ").title()), cls=f"badge {status}")
 
 
 def Cell(main, sub=""):
@@ -581,6 +812,74 @@ def SelectField(name, options, value="", blank="", label=None):
         Label(label or name.replace("_", " ").title(), _for=name),
         Select(*opts, name=name, id=name),
         cls="field",
+    )
+
+
+def ResourcePicker(resources, selected="", booked=(), name="resource_id"):
+    """Choose one resource from cards grouped by type.
+
+    `booked` holds the IDs already taken for the slot shown when the page
+    loads; RESOURCE_JS keeps that up to date as the date and times change.
+    """
+    if not resources:
+        return Div(Div("Resource", cls="rp-title"),
+                   Div("There are no resources available to book yet.", cls="rp-none"), cls="rp")
+    groups = {}
+    for r in resources:
+        groups.setdefault(r["resource_type"], []).append(r)
+    free_total = sum(1 for r in resources if r["resource_id"] not in booked)
+
+    def card(r):
+        taken = r["resource_id"] in booked
+        # The room code is kept on one line so "ENG-205" never splits at the hyphen.
+        where = [x for x in (r["building"], Span(r["room_code"], cls="nowrap") if r["room_code"] else "") if x]
+        where = [where[0], " ", where[1]] if len(where) == 2 else where
+        seats = f'Up to {r["capacity"]} people' if r["capacity"] > 1 else ""
+        detail = " · ".join(x for x in (seats, r["notes"]) if x)
+        return Label(
+            Input(type="radio", name=name, value=str(r["resource_id"]), required=True,
+                  checked=(str(r["resource_id"]) == str(selected) and not taken), disabled=taken),
+            Span(r["icon"], cls="rp-icon", aria_hidden="true"),
+            Span(Div(r["resource_name"], cls="rp-name"),
+                 Div(*where, cls="rp-meta") if where else None,
+                 Div(detail, cls="rp-meta") if detail else None, cls="rp-text"),
+            Span("Booked" if taken else "Free", cls="rp-state"),
+            cls="rp-card taken" if taken else "rp-card",
+        )
+
+    sections = []
+    # Biggest groups first, so the most commonly needed kinds are at the top.
+    ordered = sorted(groups.items(), key=lambda g: (-len(g[1]), g[0]))
+    for rtype, items in ordered:
+        free = sum(1 for r in items if r["resource_id"] not in booked)
+        sections.append(Div(
+            Div(Span(rtype),
+                Span(f"{free} of {len(items)} free", cls="count"), cls="rp-group-head"),
+            Div(*[card(r) for r in items], cls="rp-grid"),
+            cls="rp-group", data_type=rtype,
+        ))
+    chips = [Button("All", type="button", cls="chip", data_type="", aria_pressed="true")] + [
+        Button(rtype, type="button", cls="chip", data_type=rtype, aria_pressed="false") for rtype, _ in ordered]
+    return Fieldset(
+        Div(Span("Resource", cls="rp-title", id="rp-label"),
+            Span(f"{free_total} of {len(resources)} free at this time", cls="rp-summary", aria_live="polite"),
+            cls="rp-top"),
+        Div(*chips, cls="rp-chips", hidden=True, role="group", aria_label="Filter by type"),
+        *sections,
+        cls="rp", aria_labelledby="rp-label",
+    )
+
+
+def OverlapNotice(mine=()):
+    """Tells the person their booking will need approval because they already
+    hold something at that time. Hidden when they hold nothing; RESOURCE_JS
+    keeps it up to date as the date and times change."""
+    return Div(
+        Strong("This will need staff approval"),
+        Span("You already have "), Span(", ".join(mine), cls="overlap-list"),
+        Span(" at this time. You can still ask for another resource, but it is only a request until a "
+             "member of staff approves it. Say why you need both in Purpose."),
+        cls="alert warn overlap", id="overlap-notice", role="status", hidden=not mine,
     )
 
 
@@ -628,49 +927,80 @@ def _pairs(data, label_key="label", value_key="value"):
     return rows
 
 
-def BarChart(data, unit="", label_key="label", value_key="value"):
+def _nice_top(peak):
+    """A round, even number at or above the peak, for the top gridline
+    (even, so the halfway line is a whole number too)."""
+    for top in (4, 6, 8, 10, 12, 16, 20, 30, 40, 50, 60, 80, 100, 150, 200, 300, 400, 500, 1000):
+        if peak <= top:
+            return top
+    return int(-(-peak // 1000) * 1000)
+
+
+def ColumnChart(data, unit="", label_key="label", value_key="value", show_values=True,
+                label_every=1, soft_last=False, soft_from=None, note=None, tip=None, links=None):
+    """Vertical bars on one shared baseline, with two light gridlines.
+
+    show_values: print each value above its bar (turn off when there are many bars).
+    label_every: print every nth label under the axis.
+    soft_last:   draw the final bar paler, for a period that is not finished yet.
+    soft_from:   draw every bar from this position on paler (this week and the weeks to come).
+    tip:         function(label, value) -> text for the hover tooltip.
+    links:       one address per bar; a bar with one becomes a link to it.
+    """
     rows = _pairs(data, label_key, value_key)
-    if not rows:
-        return Div("No data for this period.", cls="chart-empty")
-    peak = max((v for _, v in rows), default=0) or 1.0
-    bars = [
-        Div(
-            Div(Span(f"{v:g}{unit}", cls="bar-value"), cls="bar-fill",
-                style=f"height:{max((v / peak) * 100, 2):.1f}%"),
-            Div(lbl, cls="bar-label"),
-            cls="bar-col",
-        )
-        for lbl, v in rows
-    ]
-    return Div(*bars, cls="chart chart-bar")
-
-
-def LineChart(data, unit="", height=220, width=720, label_key="label", value_key="value"):
-    rows = _pairs(data, label_key, value_key)
-    if not rows:
-        return Div("No data for this period.", cls="chart-empty")
-    pad_x, pad_y = 36, 18
-    peak = max((v for _, v in rows), default=0) or 1.0
-    span = max(len(rows) - 1, 1)
-    plot_w, plot_h = width - pad_x * 2, height - pad_y * 2
-
-    pts, dots, labels = [], [], []
+    if not rows or not any(v for _, v in rows):
+        return Div("Nothing to show for this period yet.", cls="chart-empty")
+    top = _nice_top(max(v for _, v in rows))
+    cols = []
     for i, (lbl, v) in enumerate(rows):
-        x = pad_x + (i / span) * plot_w
-        y = pad_y + plot_h - (v / peak) * plot_h
-        pts.append(f"{x:.1f},{y:.1f}")
-        dots.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3.5" class="line-dot"/>')
-        labels.append(f'<text class="line-label" x="{x:.1f}" y="{height - 2}" text-anchor="middle">{lbl}</text>')
+        soft = (soft_last and i == len(rows) - 1) or (soft_from is not None and i >= soft_from)
+        text = tip(lbl, v) if tip else f"{lbl}: {v:g}{unit}"
+        href = links[i] if links and i < len(links) else None
+        if href:
+            text += '<br><span class="col-more">Click for the full breakdown</span>'
+        inner = [
+            Div(Div(Span(f"{v:g}{unit}", cls="col-value") if show_values else None,
+                    Span(NotStr(text), cls="col-tip", role="tooltip"),
+                    cls="col-bar", style=f"height:{(v / top) * 170:.1f}px"),
+                cls="col-plot"),
+            Div(lbl if i % label_every == 0 else "", cls="col-label"),
+        ]
+        cls = "col" + (" soft" if soft else "") + (" zero" if not v else "")
+        label = f"{lbl}: {v:g}{unit}"
+        cols.append(A(*inner, cls=cls + " link", href=href, aria_label=label + ". Open the full breakdown.")
+                    if href else Div(*inner, cls=cls, tabindex="0", aria_label=label))
+    grid = Div(
+        I(Span(f"{top:g}"), style="top:0"),
+        I(Span(f"{top / 2:g}"), style="top:85px"),
+        I(Span("0"), cls="base", style="top:170px"),
+        cls="cols-grid", aria_hidden="true",
+    )
+    return Div(Div(grid, *cols, cls="cols", style="--gap:4px" if len(rows) > 12 else None),
+               Div(note, cls="chart-note") if note else None, cls="chart")
 
-    poly = " ".join(pts)
-    area = (f'<polygon class="line-area" points="{pad_x:.1f},{pad_y + plot_h:.1f} {poly} '
-            f'{pad_x + plot_w:.1f},{pad_y + plot_h:.1f}"/>')
-    baseline = (f'<line class="line-axis" x1="{pad_x}" y1="{pad_y + plot_h:.1f}" '
-                f'x2="{pad_x + plot_w:.1f}" y2="{pad_y + plot_h:.1f}"/>')
-    path = f'<polyline class="line-path" points="{poly}"/>'
-    svg = (f'<svg viewBox="0 0 {width} {height}" class="chart chart-line" aria-label="Trend chart">'
-           f'{area}{baseline}{path}{"".join(dots)}{"".join(labels)}</svg>')
-    return Div(NotStr(svg), Div(f"Peak: {peak:g}{unit}", cls="chart-note"))
+
+def HBarChart(rows, unit=""):
+    """Horizontal bars for named categories, longest first. Names sit on
+    the left at full length, so long ones never wrap or push a bar out
+    of line. rows: (label, value), (label, value, small note) or
+    (label, value, small note, address to open when clicked)."""
+    rows = [r for r in rows if r]
+    if not rows:
+        return Div("Nothing to show for this period yet.", cls="chart-empty")
+    peak = max(float(r[1]) for r in rows) or 1.0
+    out = []
+    for r in rows:
+        label, value, note = r[0], float(r[1]), (r[2] if len(r) > 2 else "")
+        href = r[3] if len(r) > 3 else None
+        cells = [
+            Div(label, cls="hbar-label"),
+            Div(Div(cls="hbar-fill", style=f"width:{(value / peak) * 100:.1f}%"), cls="hbar-track"),
+            Div(f"{value:g}{unit}", Small(note) if note else None, cls="hbar-value"),
+        ]
+        # A linked row is one <a> whose three cells still sit in the shared grid.
+        out.append(A(*cells, cls="hbar-row", href=href, title=f"Open the full breakdown for {label}")
+                   if href else Div(*cells, cls="hbar-row"))
+    return Div(*out, cls="hbars")
 
 
 # ---------------- Page shell ----------------
@@ -687,6 +1017,8 @@ def Page(title, *content, subtitle=None, active="/", actions=None, user=None):
             Style(CSS),
             Script(PICKER_JS),
             Script(MENU_JS),
+            Script(RESOURCE_JS),
+            Script(BUSIEST_JS),
         ),
         Body(
             Header(

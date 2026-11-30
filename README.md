@@ -10,16 +10,22 @@ sessions and group-work spaces). Built with Python, FastHTML and a Supabase
 - **Sign in** with a university account (Supabase Auth). Each account is a
   student or a member of staff.
 - **Profile menu** — account details, change password, sign out.
-- **Dashboard** — your upcoming bookings and the most in-demand resources;
-  staff also see utilisation, cancellation and no-show rates and a weekly trend.
+- **Dashboard** — your upcoming bookings and the most in-demand resources.
+  Staff also see what is in use right now, today's schedule, requests
+  awaiting approval, bookings per week and the busiest times of day.
 - **Resources** — browse and filter; staff can add, edit and delete.
-- **Bookings** — create a booking with clash detection, opening-hours checks
-  and past-date prevention. Students see and cancel their own bookings; staff
-  see everyone's and can mark them completed or cancelled.
+- **Bookings** — pick a date and time, then choose from cards that show which
+  resources are free for that slot. Clash detection, past-date and past-time
+  prevention. Students see and cancel their own bookings; staff see everyone's
+  and can mark them completed or cancelled.
+- **One resource at a time** — a student who already holds a resource can ask
+  for a second one at the same time, but it is a request that staff approve or
+  decline. A request does not reserve the slot.
 - **Availability** — free and booked slots per resource for any date. Only
   staff see who made a booking.
-- **Reports** (staff) — 30-day KPIs, bookings by resource type, weekly trend
-  and bookings by building.
+- **Reports** (staff) — KPIs, bookings per week (past and upcoming), busiest
+  times of day (by period, weekdays or weekends), bookings by resource type and
+  by building. Click any bar for a full breakdown; browse any week or month.
 
 ## Project structure
 
@@ -109,7 +115,9 @@ Created by `db/seed.py`. Both use the `DEMO_PASSWORD` set in `.env`.
   reporting; it is set to Inactive instead.
 - Every table has row-level security switched on with no public policies, so
   the data can only be reached through this application's server.
-- The campus is assumed open 08:00–20:00.
+- The campus is open 24 hours a day, every day (`OPEN_HOUR` and `CLOSE_HOUR` in
+  `db.py`). A booking sits within one day: it can end at 24:00 (midnight) but
+  cannot run past it, so an overnight stay is two bookings.
 - The date and time pickers and the profile menu use a small amount of
   JavaScript; without it the browser's built-in controls are used.
 

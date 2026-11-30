@@ -22,8 +22,14 @@ load_dotenv()
 
 logger = logging.getLogger(__name__)
 
-STATUSES = ("confirmed", "completed", "cancelled", "no_show")
-OPEN_HOUR, CLOSE_HOUR = 8, 20
+STATUSES = ("confirmed", "completed", "cancelled", "no_show", "pending", "declined")
+STATUS_LABELS = {"confirmed": "Confirmed", "completed": "Completed", "cancelled": "Cancelled",
+                 "no_show": "No show", "pending": "Awaiting approval", "declined": "Declined"}
+# How many requests one person may have waiting for approval at once.
+MAX_PENDING_REQUESTS = 3
+# The campus is open all day, every day. Change these two numbers to
+# bring back fixed opening hours (for example 8 and 20).
+OPEN_HOUR, CLOSE_HOUR = 0, 24
 
 
 # ---------------- connection handling ----------------
@@ -190,15 +196,16 @@ _BOOKING_SELECT = """
 
 
 def list_bookings(upcoming=None, user_id=None, limit=None):
-    """upcoming=True: confirmed bookings from today on. upcoming=False:
-    everything else (history). user_id narrows it to one person."""
+    """upcoming=True: confirmed bookings and requests awaiting approval,
+    from today on. upcoming=False: everything else (history).
+    user_id narrows it to one person."""
     q = _BOOKING_SELECT + " WHERE TRUE"
     p = []
     if upcoming is True:
-        q += " AND b.booking_date >= %s AND s.code = 'confirmed'"
+        q += " AND b.booking_date >= %s AND s.code IN ('confirmed', 'pending')"
         p.append(date.today())
     elif upcoming is False:
-        q += " AND NOT (b.booking_date >= %s AND s.code = 'confirmed')"
+        q += " AND NOT (b.booking_date >= %s AND s.code IN ('confirmed', 'pending'))"
         p.append(date.today())
     if user_id:
         q += " AND b.user_id = %s"
@@ -208,6 +215,16 @@ def list_bookings(upcoming=None, user_id=None, limit=None):
         q += " LIMIT %s"
         p.append(limit)
     return _run(q, p, fetch="all")
+
+
+def bookings_on(day):
+    """Everything booked across campus on one day, in time order (not
+    cancelled, declined or still only a request)."""
+    return _run(
+        _BOOKING_SELECT + """ WHERE b.booking_date = %s AND s.code IN ('confirmed', 'completed', 'no_show')
+             ORDER BY b.start_time, r.resource_name""",
+        (day,), fetch="all",
+    )
 
 
 def get_booking(bid):
@@ -226,16 +243,78 @@ def has_clash(resource_id, booking_date, start_time, end_time, exclude_id=None):
     return _run(q, p, fetch="one")["n"] > 0
 
 
-def create_booking(resource_id, user_id, booking_date, start_time, end_time, purpose):
-    """Create a confirmed booking. Returns False if the database's
-    no-overlap rule rejects it (someone took the slot a moment earlier)."""
+def booked_resource_ids(booking_date, start_time, end_time):
+    """IDs of every resource with a confirmed booking overlapping the slot.
+
+    Lets the booking form show which rooms are free at the chosen time,
+    in one query rather than one has_clash() call per resource."""
+    rows = _run(
+        """SELECT DISTINCT resource_id FROM bookings
+           WHERE booking_date = %s AND status_id = 1
+             AND NOT (end_time <= %s OR start_time >= %s)""",
+        (booking_date, start_time, end_time), fetch="all",
+    )
+    return {r["resource_id"] for r in rows}
+
+
+def create_booking(resource_id, user_id, booking_date, start_time, end_time, purpose, status="confirmed"):
+    """Create a booking. status="pending" makes it a request for staff to
+    approve instead. Returns False if the database's no-overlap rule
+    rejects it (someone took the slot a moment earlier)."""
+    if status not in ("confirmed", "pending"):
+        raise ValueError(f"A new booking cannot start as {status!r}")
     try:
         _run(
-            """INSERT INTO bookings (resource_id, user_id, booking_date, start_time, end_time, purpose)
-               VALUES (%s, %s, %s, %s, %s, %s)""",
-            (resource_id, user_id, booking_date, start_time, end_time, purpose),
+            """INSERT INTO bookings (resource_id, user_id, booking_date, start_time, end_time,
+                                     purpose, status_id)
+               VALUES (%s, %s, %s, %s, %s, %s, (SELECT status_id FROM booking_statuses WHERE code = %s))""",
+            (resource_id, user_id, booking_date, start_time, end_time, purpose, status),
         )
         return True
+    except errors.ExclusionViolation:
+        return False
+
+
+# ---------------- one person, several resources at once ----------------
+# Anyone may hold several bookings, but not several at the SAME time
+# without a member of staff agreeing: otherwise one person could take
+# every room for an afternoon. An overlapping booking is saved as a
+# "pending" request. A request does not reserve the slot.
+def my_overlaps(user_id, booking_date, start_time, end_time):
+    """This person's confirmed bookings and open requests that overlap the slot."""
+    return _run(
+        _BOOKING_SELECT + """ WHERE b.user_id = %s AND b.booking_date = %s
+               AND s.code IN ('confirmed', 'pending')
+               AND NOT (b.end_time <= %s OR b.start_time >= %s)
+             ORDER BY b.start_time""",
+        (user_id, booking_date, start_time, end_time), fetch="all",
+    )
+
+
+def count_pending(user_id):
+    """How many of this person's requests are still waiting, from today on."""
+    return _run(
+        """SELECT COUNT(*) AS n FROM bookings
+           WHERE user_id = %s AND status_id = 5 AND booking_date >= %s""",
+        (user_id, date.today()), fetch="one",
+    )["n"]
+
+
+def list_pending():
+    """Every request waiting for approval, oldest first, so staff deal with them in turn."""
+    return _run(
+        _BOOKING_SELECT + """ WHERE s.code = 'pending' AND b.booking_date >= %s
+             ORDER BY b.created_at""",
+        (date.today(),), fetch="all",
+    )
+
+
+def approve_booking(bid):
+    """Turn a request into a confirmed booking. Returns False if the
+    resource has been booked by someone else in the meantime."""
+    try:
+        return _run(
+            "UPDATE bookings SET status_id = 1 WHERE booking_id = %s AND status_id = 5", (bid,)) == 1
     except errors.ExclusionViolation:
         return False
 

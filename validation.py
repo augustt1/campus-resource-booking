@@ -8,9 +8,10 @@
 # or None when the input is fine.
 # ------------------------------------------------------------
 import re
-from datetime import date
+from datetime import date, datetime
 
 TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+END_OF_DAY = "24:00"
 
 MAX_NAME = 120
 MAX_PURPOSE = 300
@@ -28,11 +29,17 @@ def parse_date(raw, fallback=None):
         return fallback
 
 
-def parse_time(raw):
-    """'09:30' -> '09:30'. Anything that is not a real HH:MM time -> None."""
+def parse_time(raw, end_of_day=False):
+    """'09:30' -> '09:30'. Anything that is not a real HH:MM time -> None.
+
+    end_of_day=True also accepts '24:00', meaning midnight at the END of
+    the day, so a booking can run right up to the end of a 24-hour day.
+    """
     if not raw or not isinstance(raw, str):
         return None
     value = raw.strip()
+    if end_of_day and value == END_OF_DAY:
+        return value
     return value if TIME_RE.match(value) else None
 
 
@@ -53,12 +60,18 @@ def safe_kind(kind, default="info"):
 
 
 def booking_error(booking_date, start_time, end_time, purpose="",
-                  today=None, open_hour=8, close_hour=20):
-    """Check the date, times and purpose of a proposed booking."""
-    today = today or date.today()
+                  today=None, open_hour=8, close_hour=20, now=None):
+    """Check the date, times and purpose of a proposed booking.
+
+    `now` is the current date and time (tests pass a fixed one). A booking
+    for today must start later than now: nobody can book the 00:30 slot
+    at nine in the morning.
+    """
+    now = now or datetime.now()
+    today = today or now.date()
     day = parse_date(booking_date)
     start = parse_time(start_time)
-    end = parse_time(end_time)
+    end = parse_time(end_time, end_of_day=True)
 
     if day is None:
         return "Choose a valid booking date."
@@ -68,6 +81,8 @@ def booking_error(booking_date, start_time, end_time, purpose="",
         return "Booking date cannot be in the past."
     if end <= start:
         return "End time must be after start time."
+    if day == today and start < now.strftime("%H:%M"):
+        return "That start time has already passed today. Choose a later time."
     if not (f"{open_hour:02d}:00" <= start and end <= f"{close_hour:02d}:00"):
         return f"Bookings must fall within campus hours ({open_hour:02d}:00–{close_hour:02d}:00)."
     if len((purpose or "").strip()) > MAX_PURPOSE:

@@ -118,7 +118,11 @@ insert into booking_statuses (status_id, code, label) values
     (1, 'confirmed', 'Confirmed'),
     (2, 'completed', 'Completed'),
     (3, 'cancelled', 'Cancelled'),
-    (4, 'no_show',   'No show')
+    (4, 'no_show',   'No show'),
+    -- A request that needs staff approval, because the person already holds
+    -- another resource at that time. Only status 1 (confirmed) reserves a slot.
+    (5, 'pending',   'Awaiting approval'),
+    (6, 'declined',  'Declined')
 on conflict (status_id) do nothing;
 
 -- The five kinds of resource named in the assessment scenario.

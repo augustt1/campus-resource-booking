@@ -103,6 +103,66 @@ def test_has_clash_ignores_cancelled_bookings(room, student_id):
     assert db.create_booking(room["resource_id"], student_id, TOMORROW, "10:00", "12:00", "Rebooked") is True
 
 
+def test_booked_resource_ids_lists_only_resources_taken_for_that_slot(room, student_id):
+    """The booking form uses this to grey out rooms that are already taken."""
+    db.create_booking(room["resource_id"], student_id, TOMORROW, "10:00", "12:00", "Project work")
+    assert room["resource_id"] in db.booked_resource_ids(TOMORROW, "11:00", "13:00")
+    # Back-to-back, or a different day, leaves the room free
+    assert room["resource_id"] not in db.booked_resource_ids(TOMORROW, "12:00", "13:00")
+    day_after = (date.today() + timedelta(days=2)).isoformat()
+    assert room["resource_id"] not in db.booked_resource_ids(day_after, "10:00", "12:00")
+
+
+def test_booking_can_run_up_to_midnight(room, student_id):
+    """Open 24/7: the database stores an end time of 24:00 and still spots clashes with it."""
+    assert db.create_booking(room["resource_id"], student_id, TOMORROW, "22:00", "24:00", "Late session") is True
+    mine = [b for b in db.list_bookings(upcoming=True) if b["resource_id"] == room["resource_id"]][0]
+    assert (mine["start_time"], mine["end_time"]) == ("22:00", "24:00")
+    assert db.has_clash(room["resource_id"], TOMORROW, "23:00", "24:00") is True
+    assert db.has_clash(room["resource_id"], TOMORROW, "20:00", "22:00") is False
+
+
+# ---------------- requests for a second resource at the same time ----------------
+def test_my_overlaps_finds_what_the_person_already_holds(room, student_id):
+    db.create_booking(room["resource_id"], student_id, TOMORROW, "09:00", "14:00", "Study")
+    assert [b["resource_name"] for b in db.my_overlaps(student_id, TOMORROW, "10:00", "12:00")] == ["Pytest Room"]
+    # Back-to-back is not an overlap, so no approval is needed
+    assert db.my_overlaps(student_id, TOMORROW, "14:00", "15:00") == []
+
+
+def test_a_request_does_not_reserve_the_slot(room, student_id):
+    db.create_booking(room["resource_id"], student_id, TOMORROW, "10:00", "12:00", "Need both", status="pending")
+    assert db.has_clash(room["resource_id"], TOMORROW, "10:00", "12:00") is False
+    assert room["resource_id"] not in db.booked_resource_ids(TOMORROW, "10:00", "12:00")
+    assert db.count_pending(student_id) >= 1
+    assert room["resource_id"] in [b["resource_id"] for b in db.list_pending()]
+
+
+def test_approving_a_request_confirms_it(room, student_id):
+    db.create_booking(room["resource_id"], student_id, TOMORROW, "10:00", "12:00", "Need both", status="pending")
+    request = [b for b in db.list_pending() if b["resource_id"] == room["resource_id"]][0]
+    assert db.approve_booking(request["booking_id"]) is True
+    assert db.get_booking(request["booking_id"])["status"] == "confirmed"
+    assert db.has_clash(room["resource_id"], TOMORROW, "10:00", "12:00") is True
+    assert db.approve_booking(request["booking_id"]) is False      # already decided
+
+
+def test_request_cannot_be_approved_once_the_resource_is_taken(room, student_id):
+    """First confirmed booking wins: the database refuses to approve a clash."""
+    db.create_booking(room["resource_id"], student_id, TOMORROW, "10:00", "12:00", "Need both", status="pending")
+    request = [b for b in db.list_pending() if b["resource_id"] == room["resource_id"]][0]
+    db.create_booking(room["resource_id"], student_id, TOMORROW, "11:00", "13:00", "Someone else got in first")
+    assert db.approve_booking(request["booking_id"]) is False
+    assert db.get_booking(request["booking_id"])["status"] == "pending"
+
+
+def test_requests_are_left_out_of_the_reports(room, student_id):
+    before = analytics.kpis()["total_bookings"]
+    db.create_booking(room["resource_id"], student_id, date.today().isoformat(), "10:00", "12:00",
+                      "Need both", status="pending")
+    assert analytics.kpis()["total_bookings"] == before
+
+
 def test_database_itself_blocks_a_double_booking(room, student_id):
     """Safety net: even if the app's own check is skipped (two people
     submitting at the same moment), the database refuses the overlap."""
@@ -184,7 +244,8 @@ def test_by_building_has_the_columns_the_reports_page_reads(room, student_id):
 def test_weekly_trend_always_returns_every_week(temp_db):
     trend = analytics.weekly_trend(8)
     assert len(trend) == 8
-    assert all(set(week) == {"label", "value"} for week in trend)
+    # "start" is the week's Monday, used to link each bar to its own breakdown
+    assert all(set(week) == {"label", "value", "start"} for week in trend)
 
 
 def test_most_booked_is_limited_and_sorted(temp_db):
@@ -192,3 +253,149 @@ def test_most_booked_is_limited_and_sorted(temp_db):
     assert len(top) <= 3
     counts = [r["bookings"] for r in top]
     assert counts == sorted(counts, reverse=True)
+
+
+# ---------------- the staff dashboard figures ----------------
+def test_today_snapshot_counts_what_is_in_use_and_still_to_come(room, student_id):
+    from datetime import datetime
+    today = date.today()
+    noon = datetime(today.year, today.month, today.day, 12, 0)
+    before = analytics.today_snapshot(now=noon)
+    db.create_booking(room["resource_id"], student_id, today.isoformat(), "11:00", "13:00", "Running at noon")
+    db.create_booking(room["resource_id"], student_id, today.isoformat(), "15:00", "16:00", "Later today")
+    after = analytics.today_snapshot(now=noon)
+    assert after["in_use_now"] == before["in_use_now"] + 1
+    assert after["still_to_come"] == before["still_to_come"] + 1
+    assert after["bookings_today"] == before["bookings_today"] + 2
+    assert after["last_7_days"] == before["last_7_days"] + 2
+    assert after["change"] == after["last_7_days"] - after["previous_7_days"]
+
+
+def test_hourly_demand_covers_the_whole_day_and_counts_running_bookings(room, student_id):
+    before = {h["label"]: h["value"] for h in analytics.hourly_demand()}
+    db.create_booking(room["resource_id"], student_id, date.today().isoformat(), "22:00", "24:00", "Late")
+    after = {h["label"]: h["value"] for h in analytics.hourly_demand()}
+    assert list(after) == [f"{h:02d}:00" for h in range(24)]
+    assert after["22:00"] == before["22:00"] + 1 and after["23:00"] == before["23:00"] + 1
+    assert after["21:00"] == before["21:00"]
+
+
+def test_bookings_on_lists_the_day_in_time_order(room, student_id):
+    db.create_booking(room["resource_id"], student_id, TOMORROW, "14:00", "15:00", "Second")
+    db.create_booking(room["resource_id"], student_id, TOMORROW, "09:00", "10:00", "First")
+    db.create_booking(room["resource_id"], student_id, TOMORROW, "11:00", "12:00", "Only a request", status="pending")
+    mine = [b["purpose"] for b in db.bookings_on(TOMORROW) if b["resource_id"] == room["resource_id"]]
+    assert mine == ["First", "Second"]
+
+
+# ---------------- the in-depth breakdown behind a chart bar ----------------
+def test_deep_dive_for_a_week_adds_up(room, student_id):
+    today = date.today()
+    monday = today - timedelta(days=today.weekday())
+    before = analytics.deep_dive("week", today)
+    db.create_booking(room["resource_id"], student_id, today.isoformat(), "22:00", "24:00", "Late session")
+    after = analytics.deep_dive("week", today)
+    assert after["kept"] == before["kept"] + 1
+    assert after["hours"] == round(before["hours"] + 2, 1)
+    assert after["title"].startswith("Week of") and after["period"].startswith(monday.strftime("%a %d %b"))
+    # seven days, and they add up to the bookings that went ahead
+    assert len(after["by_date"]) == 7 and sum(d["value"] for d in after["by_date"]) == after["kept"]
+    assert sum(d["value"] for d in after["by_weekday"]) == after["kept"]
+    hours = {h["label"]: h["value"] for h in after["by_hour"]}
+    was = {h["label"]: h["value"] for h in before["by_hour"]}
+    assert hours["22:00"] == was["22:00"] + 1 and hours["23:00"] == was["23:00"] + 1 and hours["21:00"] == was["21:00"]
+
+
+def test_deep_dive_for_a_building_counts_cancellations_but_not_requests(room, student_id):
+    db.create_booking(room["resource_id"], student_id, TOMORROW, "09:00", "10:00", "Kept")
+    db.create_booking(room["resource_id"], student_id, TOMORROW, "11:00", "12:00", "To cancel")
+    db.create_booking(room["resource_id"], student_id, TOMORROW, "14:00", "15:00", "Only a request", status="pending")
+    cancel = [b for b in db.list_bookings(upcoming=True) if b["purpose"] == "To cancel"][0]
+    db.set_booking_status(cancel["booking_id"], "cancelled")
+    d = analytics.deep_dive("building", "Test Building")
+    assert (d["total"], d["kept"], d["cancelled"]) == (2, 1, 1)
+    assert d["cancellation_rate"] == 50.0 and d["people"] == 1
+    assert d["top_resources"] == [("Pytest Room", 1, 1.0)]
+    assert dict(d["by_status"]) == {"confirmed": 1, "cancelled": 1}
+    assert len(d["by_week"]) == 8
+
+
+def test_deep_dive_for_an_hour_only_includes_bookings_running_then(room, student_id):
+    before = analytics.deep_dive("hour", 3)["kept"]
+    db.create_booking(room["resource_id"], student_id, date.today().isoformat(), "02:30", "03:30", "Overlaps 03:00")
+    db.create_booking(room["resource_id"], student_id, date.today().isoformat(), "04:00", "05:00", "Does not")
+    assert analytics.deep_dive("hour", 3)["kept"] == before + 1
+
+
+def test_deep_dive_with_no_bookings_is_empty_not_an_error(temp_db):
+    d = analytics.deep_dive("building", "A building that does not exist")
+    assert d["rows"] == [] and d["kept"] == 0 and d["average_hours"] == 0.0 and d["busiest_day"] == "—"
+
+
+# ---------------- looking at other weeks and months ----------------
+def test_weekly_trend_can_include_the_weeks_ahead(room, student_id):
+    in_two_weeks = date.today() + timedelta(days=14)
+    before = analytics.weekly_trend(8, ahead=4)
+    db.create_booking(room["resource_id"], student_id, in_two_weeks.isoformat(), "10:00", "11:00", "Booked ahead")
+    after = analytics.weekly_trend(8, ahead=4)
+    assert len(after) == 12
+    assert after[9]["value"] == before[9]["value"] + 1          # 8 past weeks, so index 9 is two weeks ahead
+    assert [w["value"] for w in after[:9]] == [w["value"] for w in before[:9]]
+
+
+def test_deep_dive_for_a_month_has_a_bar_for_every_day(room, student_id):
+    d = analytics.deep_dive("month", date(2028, 2, 10))            # February in a leap year
+    assert d["title"] == "February 2028" and len(d["by_date"]) == 29
+    assert d["by_date"][0]["date"] == "2028-02-01" and d["by_date"][-1]["date"] == "2028-02-29"
+    assert d["first"] == date(2028, 2, 1) and d["last"] == date(2028, 2, 29)
+
+
+def test_deep_dive_for_a_future_week_shows_bookings_made_in_advance(room, student_id):
+    far = date.today() + timedelta(days=70)
+    assert analytics.deep_dive("week", far)["kept"] == 0
+    db.create_booking(room["resource_id"], student_id, far.isoformat(), "10:00", "12:00", "Well ahead")
+    d = analytics.deep_dive("week", far)
+    assert d["kept"] == 1 and d["hours"] == 2.0
+    assert d["first"].weekday() == 0 and d["first"] <= far <= d["last"]
+
+
+# ---------------- busiest times: choosing the period and the days ----------------
+def _saturday_and_monday():
+    """The most recent Saturday and Monday that are not in the future."""
+    today = date.today()
+    sat = today - timedelta(days=(today.weekday() - 5) % 7)
+    mon = today - timedelta(days=today.weekday())
+    return sat, mon
+
+
+def test_hourly_demand_can_be_limited_to_weekdays_or_weekends(room, student_id):
+    sat, mon = _saturday_and_monday()
+    at_3 = lambda which: {h["label"]: h["value"] for h in analytics.hourly_demand(30, which)}["03:00"]
+    before = {w: at_3(w) for w in ("all", "weekdays", "weekends")}
+    db.create_booking(room["resource_id"], student_id, sat.isoformat(), "03:00", "04:00", "Saturday")
+    db.create_booking(room["resource_id"], student_id, mon.isoformat(), "03:00", "04:00", "Monday")
+    assert at_3("all") == before["all"] + 2
+    assert at_3("weekdays") == before["weekdays"] + 1
+    assert at_3("weekends") == before["weekends"] + 1
+
+
+def test_hourly_demand_period_decides_how_far_back_it_looks(room, student_id):
+    at_3 = lambda days: {h["label"]: h["value"] for h in analytics.hourly_demand(days)}["03:00"]
+    before = {d: at_3(d) for d in (7, 30, 90, 0)}
+    long_ago = (date.today() - timedelta(days=60)).isoformat()
+    db._run("""INSERT INTO bookings (resource_id, user_id, booking_date, start_time, end_time, status_id)
+               VALUES (%s, %s, %s, '03:00', '04:00', 2)""", (room["resource_id"], student_id, long_ago))
+    assert (at_3(7), at_3(30)) == (before[7], before[30])            # too old for these
+    assert (at_3(90), at_3(0)) == (before[90] + 1, before[0] + 1)    # inside 90 days and all time
+
+
+def test_clicking_an_hour_gives_the_same_number_the_chart_showed(temp_db):
+    for days, which in [(7, "all"), (30, "weekdays"), (0, "weekends")]:
+        on_chart = {h["label"]: h["value"] for h in analytics.hourly_demand(days, which)}["10:00"]
+        assert analytics.deep_dive("hour", 10, days=days, which=which)["kept"] == on_chart
+
+
+def test_unknown_period_or_day_filter_falls_back_to_the_default():
+    assert analytics.clean_period("365", "bank holidays") == (30, "all")
+    assert analytics.clean_period("0", "weekends") == (0, "weekends")
+    assert analytics.clean_period(None, None) == (30, "all")

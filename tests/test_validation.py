@@ -1,5 +1,5 @@
 """Input rules (validation.py and auth.password_problems). No database needed."""
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 
@@ -10,11 +10,15 @@ from validation import (
 
 TODAY = date(2026, 11, 25)
 TOMORROW = (TODAY + timedelta(days=1)).isoformat()
+TOMORROW_FOR_24H = (date.today() + timedelta(days=1)).isoformat()   # these tests use the real clock
 TYPES = ["Study Room", "Computer Lab"]
 
 
-def check(booking_date=TOMORROW, start="10:00", end="12:00", purpose=""):
-    return booking_error(booking_date, start, end, purpose, today=TODAY)
+NOW = datetime(2026, 11, 25, 9, 6)          # the tests' clock: 09:06 on TODAY
+
+
+def check(booking_date=TOMORROW, start="10:00", end="12:00", purpose="", now=NOW):
+    return booking_error(booking_date, start, end, purpose, now=now)
 
 
 # ---------------- booking rules ----------------
@@ -24,6 +28,18 @@ def test_valid_booking_is_accepted():
 
 def test_booking_today_is_accepted():
     assert check(booking_date=TODAY.isoformat()) is None
+
+
+@pytest.mark.parametrize("start", ["00:30", "08:00", "09:00"])
+def test_start_time_already_gone_today_is_rejected(start):
+    """At 09:06 nobody can book a slot that started earlier today."""
+    assert "already passed" in booking_error(TODAY.isoformat(), start, "12:00", now=NOW,
+                                             open_hour=0, close_hour=24)
+
+
+def test_later_today_and_any_time_tomorrow_are_fine():
+    assert booking_error(TODAY.isoformat(), "09:30", "11:00", now=NOW) is None
+    assert booking_error(TOMORROW, "08:00", "09:00", now=NOW) is None
 
 
 def test_booking_in_the_past_is_rejected():
@@ -43,6 +59,24 @@ def test_booking_outside_campus_hours_is_rejected(start, end):
 
 def test_booking_can_fill_the_whole_day():
     assert check(start="08:00", end="20:00") is None
+
+
+def test_open_all_hours_accepts_any_time_of_day():
+    """The campus runs 24/7: open_hour=0, close_hour=24."""
+    for start, end in [("00:00", "01:00"), ("03:30", "05:00"), ("22:00", "23:30")]:
+        assert booking_error(TOMORROW_FOR_24H, start, end, open_hour=0, close_hour=24) is None
+
+
+def test_booking_can_end_at_midnight_when_open_all_hours():
+    assert booking_error(TOMORROW_FOR_24H, "22:00", "24:00", open_hour=0, close_hour=24) is None
+    assert booking_error(TOMORROW_FOR_24H, "00:00", "24:00", open_hour=0, close_hour=24) is None
+    # ...but 24:00 is only ever an end time, and nothing runs past it
+    assert "valid start and end" in booking_error(TOMORROW_FOR_24H, "24:00", "24:00", open_hour=0, close_hour=24)
+    assert "valid start and end" in booking_error(TOMORROW_FOR_24H, "23:00", "25:00", open_hour=0, close_hour=24)
+
+
+def test_midnight_end_still_respects_fixed_opening_hours():
+    assert "campus hours" in booking_error(TOMORROW_FOR_24H, "19:00", "24:00", open_hour=8, close_hour=20)
 
 
 @pytest.mark.parametrize("bad", ["", "tomorrow", "2026-13-01", "25/11/2026", None])

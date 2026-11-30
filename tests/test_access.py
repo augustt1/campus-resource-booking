@@ -43,10 +43,11 @@ def where(response):
 class Recorder:
     """Stands in for a database function and remembers how it was called."""
     def __init__(self, result=None):
-        self.calls, self.result = [], result
+        self.calls, self.kwargs, self.result = [], [], result
 
     def __call__(self, *args, **kwargs):
         self.calls.append(args)
+        self.kwargs.append(kwargs)
         return self.result
 
 
@@ -95,6 +96,28 @@ def test_student_cannot_open_reports(client, sign_in_as):
     assert "Staff access only." in where(client.get("/reports"))
 
 
+@pytest.mark.parametrize("path", ["/reports/week/2026-11-23", "/reports/hour/10", "/reports/month/2026-12",
+                                  "/reports/jump?d=2026-12-08", "/reports/busiest?days=7&which=weekends",
+                                  "/reports/type?name=Study+Room", "/reports/building?name=Library"])
+def test_student_cannot_open_a_report_breakdown(client, sign_in_as, path):
+    sign_in_as(STUDENT)
+    assert where(client.get(path)).startswith("/?msg=")
+
+
+def test_jump_to_a_date_opens_that_week_or_month(client, sign_in_as):
+    sign_in_as(STAFF)
+    assert where(client.get("/reports/jump?d=2026-12-08")) == "/reports/week/2026-12-08"
+    assert where(client.get("/reports/jump?d=2026-12-08&view=month")) == "/reports/month/2026-12"
+    assert "valid date" in where(client.get("/reports/jump?d=someday"))
+
+
+@pytest.mark.parametrize("path", ["/reports/week/not-a-date", "/reports/hour/24", "/reports/hour/abc",
+                                  "/reports/building?name=", "/reports/month/2026-13", "/reports/month/soon"])
+def test_nonsense_breakdown_addresses_go_back_to_reports(client, sign_in_as, path):
+    sign_in_as(STAFF)
+    assert "could not be found" in where(client.get(path))
+
+
 def test_student_cannot_create_edit_or_delete_resources(client, sign_in_as, monkeypatch):
     sign_in_as(STUDENT)
     created, updated, deleted = Recorder(), Recorder(), Recorder(True)
@@ -112,7 +135,9 @@ def test_student_cannot_create_edit_or_delete_resources(client, sign_in_as, monk
 
 # ---------------- changing a booking's status ----------------
 def booking(owner, status="confirmed"):
-    return {"booking_id": 7, "user_id": owner, "status": status}
+    return {"booking_id": 7, "user_id": owner, "status": status, "resource_id": 3,
+            "resource_name": "Camera Kit 1", "user_name": "Alex Chen",
+            "booking_date": TOMORROW, "start_time": "10:00", "end_time": "12:00"}
 
 
 def test_student_can_cancel_their_own_booking(client, sign_in_as, monkeypatch):
@@ -120,7 +145,7 @@ def test_student_can_cancel_their_own_booking(client, sign_in_as, monkeypatch):
     changed = Recorder()
     monkeypatch.setattr(main, "get_booking", lambda bid: booking("student-1"))
     monkeypatch.setattr(main, "set_booking_status", changed)
-    assert "Booking marked cancelled." in where(client.post("/bookings/7/status?to=cancelled"))
+    assert "Booking cancelled." in where(client.post("/bookings/7/status?to=cancelled"))
     assert changed.calls == [(7, "cancelled")]
 
 
@@ -169,6 +194,8 @@ def booking_form(sign_in_as, monkeypatch):
     monkeypatch.setattr(main, "get_resource", lambda rid: {"resource_id": rid, "is_active": True})
     monkeypatch.setattr(main, "has_clash", lambda *a: False)
     monkeypatch.setattr(main, "create_booking", created)
+    monkeypatch.setattr(main, "my_overlaps", lambda *a: [])       # holds nothing else at that time
+    monkeypatch.setattr(main, "count_pending", lambda user_id: 0)
     return created
 
 
@@ -201,6 +228,111 @@ def test_inactive_resource_cannot_be_booked(client, booking_form, monkeypatch):
                                            "start_time": "10:00", "end_time": "12:00"})
     assert "not available to book" in where(r)
     assert booking_form.calls == []
+
+
+# ---------------- one person, several resources at the same time ----------------
+HELD = {"booking_id": 1, "resource_id": 9, "resource_name": "Study Room A", "status": "confirmed",
+        "start_time": "09:00", "end_time": "14:00"}
+SECOND = {"resource_id": "3", "booking_date": TOMORROW, "start_time": "10:00", "end_time": "12:00"}
+
+
+def test_ordinary_booking_is_confirmed_straight_away(client, booking_form):
+    client.post("/bookings/new", data={**SECOND, "purpose": "Study"})
+    assert booking_form.kwargs == [{"status": "confirmed"}]
+
+
+def test_second_resource_at_the_same_time_becomes_a_request(client, booking_form, monkeypatch):
+    monkeypatch.setattr(main, "my_overlaps", lambda *a: [HELD])
+    r = client.post("/bookings/new", data={**SECOND, "purpose": "Filming in the study room"})
+    assert "Request sent" in where(r) and "Study Room A 09:00–14:00" in where(r)
+    assert booking_form.kwargs == [{"status": "pending"}]
+
+
+def test_a_request_must_say_why(client, booking_form, monkeypatch):
+    monkeypatch.setattr(main, "my_overlaps", lambda *a: [HELD])
+    r = client.post("/bookings/new", data={**SECOND, "purpose": "  "})
+    assert "say in Purpose why you need both" in where(r)
+    assert booking_form.calls == []
+
+
+def test_same_resource_cannot_be_requested_twice(client, booking_form, monkeypatch):
+    monkeypatch.setattr(main, "my_overlaps", lambda *a: [{**HELD, "resource_id": 3, "status": "pending"}])
+    r = client.post("/bookings/new", data={**SECOND, "purpose": "Again"})
+    assert "already booked or requested this resource" in where(r)
+    assert booking_form.calls == []
+
+
+def test_requests_are_capped_so_nobody_can_queue_for_everything(client, booking_form, monkeypatch):
+    monkeypatch.setattr(main, "my_overlaps", lambda *a: [HELD])
+    monkeypatch.setattr(main, "count_pending", lambda user_id: main.MAX_PENDING_REQUESTS)
+    r = client.post("/bookings/new", data={**SECOND, "purpose": "One more"})
+    assert "requests awaiting approval" in where(r)
+    assert booking_form.calls == []
+
+
+def test_staff_are_exempt_and_book_straight_away(client, sign_in_as, monkeypatch):
+    sign_in_as(STAFF)
+    created = Recorder(True)
+    monkeypatch.setattr(main, "get_resource", lambda rid: {"resource_id": rid, "is_active": True})
+    monkeypatch.setattr(main, "has_clash", lambda *a: False)
+    monkeypatch.setattr(main, "create_booking", created)
+    monkeypatch.setattr(main, "my_overlaps", lambda *a: [HELD])   # would apply, were they a student
+    r = client.post("/bookings/new", data={**SECOND, "purpose": "Open day"})
+    assert "Booking confirmed." in where(r)
+    assert created.kwargs == [{"status": "confirmed"}]
+
+
+def test_student_cannot_approve_their_own_request(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    approved, changed = Recorder(True), Recorder()
+    monkeypatch.setattr(main, "get_booking", lambda bid: booking("student-1", "pending"))
+    monkeypatch.setattr(main, "approve_booking", approved)
+    monkeypatch.setattr(main, "set_booking_status", changed)
+    assert "only cancel your own" in where(client.post("/bookings/7/status?to=confirmed"))
+    assert approved.calls == changed.calls == []
+
+
+def test_student_can_withdraw_their_own_request(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    changed = Recorder()
+    monkeypatch.setattr(main, "get_booking", lambda bid: booking("student-1", "pending"))
+    monkeypatch.setattr(main, "set_booking_status", changed)
+    assert "Request withdrawn." in where(client.post("/bookings/7/status?to=cancelled"))
+    assert changed.calls == [(7, "cancelled")]
+
+
+def test_staff_can_approve_a_request(client, sign_in_as, monkeypatch):
+    sign_in_as(STAFF)
+    approved = Recorder(True)
+    monkeypatch.setattr(main, "get_booking", lambda bid: booking("student-1", "pending"))
+    monkeypatch.setattr(main, "approve_booking", approved)
+    assert "Request approved." in where(client.post("/bookings/7/status?to=confirmed"))
+    assert approved.calls == [(7,)]
+
+
+def test_approval_fails_if_someone_else_took_the_resource(client, sign_in_as, monkeypatch):
+    sign_in_as(STAFF)
+    monkeypatch.setattr(main, "get_booking", lambda bid: booking("student-1", "pending"))
+    monkeypatch.setattr(main, "approve_booking", lambda bid: False)
+    assert "has since been booked by someone else" in where(client.post("/bookings/7/status?to=confirmed"))
+
+
+def test_staff_can_decline_a_request(client, sign_in_as, monkeypatch):
+    sign_in_as(STAFF)
+    changed = Recorder()
+    monkeypatch.setattr(main, "get_booking", lambda bid: booking("student-1", "pending"))
+    monkeypatch.setattr(main, "set_booking_status", changed)
+    assert "Request declined." in where(client.post("/bookings/7/status?to=declined"))
+    assert changed.calls == [(7, "declined")]
+
+
+def test_an_ordinary_booking_cannot_be_approved_or_declined(client, sign_in_as, monkeypatch):
+    sign_in_as(STAFF)
+    changed = Recorder()
+    monkeypatch.setattr(main, "get_booking", lambda bid: booking("student-1", "confirmed"))
+    monkeypatch.setattr(main, "set_booking_status", changed)
+    assert "Only a request awaiting approval" in where(client.post("/bookings/7/status?to=declined"))
+    assert changed.calls == []
 
 
 def test_nonsense_form_values_do_not_crash(client, booking_form):
