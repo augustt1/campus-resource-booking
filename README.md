@@ -182,7 +182,8 @@ campus-resource-booking/
 ├── ui.py             # Shared CSS, pickers and reusable UI components
 ├── db/
 │   ├── schema.sql    # Tables, constraints and reference data
-│   └── seed.py       # Demo accounts, resources and bookings
+│   ├── seed.py       # Demo accounts, resources and bookings
+│   └── demo_data.py  # Realistic made-up activity for a live demo
 ├── tests/
 │   ├── test_validation.py     # Input and password rules
 │   ├── test_access.py         # Sign-in and student/staff/admin permissions
@@ -214,6 +215,12 @@ campus-resource-booking/
    demo data:
    ```bash
    python db/seed.py
+   ```
+   For a live demo, fill an empty bookings table with realistic made-up
+   activity (about 40 students who cannot sign in, six weeks of bookings,
+   requests, blocks, waitlists and the activity log):
+   ```bash
+   python db/demo_data.py
    ```
 
 5. Run the application and open http://localhost:8080
