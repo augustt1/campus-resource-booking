@@ -125,9 +125,12 @@ def test_booking_can_run_up_to_midnight(room, student_id):
 # ---------------- requests for a second resource at the same time ----------------
 def test_my_overlaps_finds_what_the_person_already_holds(room, student_id):
     db.create_booking(room["resource_id"], student_id, TOMORROW, "09:00", "14:00", "Study")
-    assert [b["resource_name"] for b in db.my_overlaps(student_id, TOMORROW, "10:00", "12:00")] == ["Pytest Room"]
+    # Only this test's room counts: the shared database may hold demo bookings for this student too.
+    mine = lambda s, e: [b["resource_name"] for b in db.my_overlaps(student_id, TOMORROW, s, e)
+                         if b["resource_id"] == room["resource_id"]]
+    assert mine("10:00", "12:00") == ["Pytest Room"]
     # Back-to-back is not an overlap, so no approval is needed
-    assert db.my_overlaps(student_id, TOMORROW, "14:00", "15:00") == []
+    assert mine("14:00", "15:00") == []
 
 
 def test_a_request_does_not_reserve_the_slot(room, student_id):

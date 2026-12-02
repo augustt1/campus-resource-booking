@@ -1283,17 +1283,16 @@ def _room_info(r, session):
 
 
 def _map_section(r_or_b, floor=""):
-    """Where it is: the building and floor, a link to the campus map, and the
-    live map itself only when asked for (it is heavy, and opens on a world view)."""
+    """Where it is: the building and floor, the campus map (loaded lazily, so
+    it only downloads when the panel is scrolled to it), and a link to open
+    the full map in a new tab."""
     building = r_or_b.get("building") or ""
     return Div(H3("Where it is"),
                P(" · ".join(x for x in (building, floor, r_or_b.get("room_code")) if x), cls="ri-where"),
-               Div(A(_icon_map(), "Open campus map", href=MAZEMAP_URL, target="_blank", rel="noopener noreferrer",
-                     cls="btn btn-ghost ri-map"),
-                   Button("Show map here", type="button", cls="btn btn-ghost", data_map=MAZEMAP_URL,
-                          data_map_title=f"Campus map around {building}"),
-                   cls="ri-actions"),
-               Div(cls="ri-mapframe", hidden=True),
+               Div(Iframe(src=MAZEMAP_URL, title=f"Campus map around {building}", loading="lazy",
+                          referrerpolicy="no-referrer", allow="fullscreen"), cls="ri-mapframe"),
+               A(_icon_map(), "Open campus map", href=MAZEMAP_URL, target="_blank", rel="noopener noreferrer",
+                 cls="btn btn-ghost ri-map"),
                P(f"Look for {building} on the map. The full map opens in a new tab.", cls="ri-foot"),
                cls="ri-section")
 

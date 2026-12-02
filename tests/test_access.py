@@ -2093,7 +2093,7 @@ def test_an_ended_booking_offers_book_again_not_check_out(client, sign_in_as, mo
     monkeypatch.setattr(main, "get_resource", lambda rid: {**ROOM, "features": "", "floor": "", "capacity": 4})
     page = client.get("/bookings/7/panel").text
     assert "Book again" in page and "Check out" not in page and "Confirmed" not in page
-    assert "Finished at" in page and "<iframe" not in page          # the map loads only when asked
+    assert "Finished at" in page and 'loading="lazy"' in page       # the map shows, loaded lazily
 
 
 def test_room_info_speaks_to_the_reader(client, sign_in_as, monkeypatch):
@@ -2146,3 +2146,12 @@ def test_greeting_fits_the_time_of_day():
     assert main._greeting(dt(2026, 12, 2, 9)) == "Good morning"
     assert main._greeting(dt(2026, 12, 2, 14)) == "Good afternoon"
     assert main._greeting(dt(2026, 12, 2, 20)) == "Good evening"
+
+
+@pytest.mark.parametrize("who", [STUDENT, STAFF])
+def test_profile_menu_does_not_repeat_my_bookings(client, sign_in_as, monkeypatch, who):
+    sign_in_as(who)
+    person = {**who, "email": "someone@example.com"}
+    menu = main.to_xml(main.ui.ProfileMenu(person))
+    assert "My bookings" not in menu and "Account" in menu and "Help and privacy" in menu
+    assert 'href="/bookings"' in main.to_xml(main.ui.NavBar(person, "/"))   # still in the top bar

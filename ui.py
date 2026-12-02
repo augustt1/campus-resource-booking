@@ -605,6 +605,43 @@ padding:1px 6px;border-radius:6px;}
 .book-bar .book-actions,.book-bar .field:has(input[type=search]),.book-bar .field.room{grid-column:1/-1;}}
 .book-actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;margin-top:14px;}
 .chip-icon{margin-right:6px;}
+.wcal-legend .mc-shape{margin-right:7px;vertical-align:-1px;}
+.wcal-legend>span{display:inline-flex;align-items:center;}
+/* Calendar items are coloured by status (blue booked, yellow awaiting approval, red no-show,
+   hatched out of use, blue outline waitlist) instead of carrying a small shape. The legend
+   and the month counts show the same colours as small squares. */
+.mc-shape,.mc-shape.sq,.mc-shape.tri,.mc-shape.ci,.mc-shape.ring{width:12px;height:12px;border-radius:3px;clip-path:none;}
+.mc-item .mc-shape{display:none;}
+.mc-item.s-confirmed,.mc-item.s-completed,[data-theme=bauhaus] .mc-item.s-confirmed,
+[data-theme=bauhaus] .mc-item.s-completed{background:#1f4bb8;border-color:#1f4bb8;color:#fff;}
+.mc-item.s-pending,[data-theme=bauhaus] .mc-item.s-pending{background:#f6b800;border-color:#f6b800;border-style:solid;color:#161616;}
+.mc-item.s-no_show,[data-theme=bauhaus] .mc-item.s-no_show{background:#e63027;border-color:#e63027;color:#fff;}
+.mc-item.s-wait,[data-theme=bauhaus] .mc-item.s-wait{background:#fff;border:2px solid #1f4bb8;color:#1f4bb8;}
+.mc-item.s-blocked,[data-theme=bauhaus] .mc-item.s-blocked{color:#3a372f;border-color:#8a8478;
+background:repeating-linear-gradient(135deg,#d6cfc2 0 5px,#f3efe7 5px 10px);}
+.mc-shape.blk{background:repeating-linear-gradient(135deg,#8a8478 0 2px,#f3efe7 2px 4px);outline:0;
+box-shadow:inset 0 0 0 1px #8a8478;}
+.mc-item.s-confirmed .mc-who,.mc-item.s-completed .mc-who,.mc-item.s-no_show .mc-who{color:rgba(255,255,255,.8);}
+.mc-item.s-pending .mc-who{color:rgba(22,22,22,.7);}
+.mc-item.s-no_show,.mc-item.s-completed{opacity:1;}
+.mc-item:hover{border-color:var(--dark);box-shadow:0 2px 8px rgba(0,0,0,.15);}
+.mc-item.mine{box-shadow:inset 0 0 0 2px #161616;}
+.mc-item.s-blocked.mine{box-shadow:none;}
+/* The menu bar: room for the admin's longer menu (with its count badge) on one line,
+   and a tighter fit on narrower windows before the phone Menu button takes over. */
+@media(min-width:761px){
+  [data-theme=bauhaus] .header-inner{max-width:1180px;gap:14px;flex-wrap:nowrap;}
+  .header-inner nav{flex-wrap:nowrap;min-width:0;}
+  .nav-link,.brand{white-space:nowrap;}
+}
+@media(max-width:1240px) and (min-width:761px){
+  [data-theme=bauhaus] .nav-link{padding:8px 11px;}
+  .profile-name{display:none;}
+}
+@media(max-width:1000px) and (min-width:761px){
+  .nav-link svg{display:none;}
+  [data-theme=bauhaus] .nav-link{padding:8px 9px;font-size:13px;}
+}
 .hero-status{width:100%;margin-bottom:14px;}
 .hero-next{font-size:16px;}
 .hero-next.ready{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;}
@@ -937,11 +974,6 @@ T .stats-row>.stat:nth-child(4n+1){background:var(--red-t);}
 T .stats-row>.stat:nth-child(4n+2){background:var(--blue-t);}
 T .stats-row>.stat:nth-child(4n+3){background:var(--yel-t);}
 T .stats-row>.stat:nth-child(4n+4){background:var(--card);box-shadow:inset 0 0 0 1px var(--line);}
-T .stat::after{content:"";position:absolute;right:18px;top:18px;width:16px;height:16px;}
-T .stats-row>.stat:nth-child(4n+1)::after{border-radius:50%;background:var(--red);}
-T .stats-row>.stat:nth-child(4n+2)::after{border-radius:3px;background:var(--blue);}
-T .stats-row>.stat:nth-child(4n+3)::after{width:18px;background:var(--yel);clip-path:polygon(50% 0,100% 100%,0 100%);}
-T .stats-row>.stat:nth-child(4n+4)::after{border-radius:3px;background:var(--ink);}
 T .stat .number{font-size:40px;letter-spacing:-1.5px;margin-top:14px;}
 T .stat .label{color:#4c4840;padding-right:24px;}
 T .stat .note{color:#4c4840;}
@@ -1579,8 +1611,7 @@ def ProfileMenu(user):
                     ),
                     cls="profile-head",
                 ),
-                A(_icon(ICON_CALENDAR), "My bookings", href="/bookings", cls="menu-item")
-                if user["role"] != "admin" else None,
+                # My bookings is not repeated here: it is already in the Bookings menu in the top bar.
                 A(_icon(ICON_USER), "Account", href="/account", cls="menu-item"),
                 A(_icon(ICON_KEY), "Change password", href="/account/password", cls="menu-item"),
                 A(_icon(ICON_HELP), "Help and privacy", href="/help", cls="menu-item"),
@@ -2434,7 +2465,6 @@ def Page(title, *content, subtitle=None, active="/", actions=None, user=None, he
             Main(Div(*(PAGE_TOP(user, active) if user else []), *content, cls="section-wrap"),
                  cls="section-padding"),
             RoomInfoPanel() if user else None,
-            Footer(Div(P("Campus Resource Booking — FastHTML + Supabase prototype"), cls="section-wrap"), cls="site-footer"),
         ),
         lang="en", data_theme="bauhaus",
     )
