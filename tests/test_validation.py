@@ -260,12 +260,12 @@ def test_limit_error_checks_length_then_bookings_per_day():
     assert limit_error("Computer Lab", "09:00", "11:00", 0) is None
     assert "up to 2 hours" in limit_error("Computer Lab", "09:00", "15:00", 0)
     assert "once a day" in limit_error("Computer Lab", "09:00", "10:00", 1)
-    assert "2 times a day" in limit_error("Study Room", "09:00", "10:00", 2)
+    assert "twice a day" in limit_error("Study Room", "09:00", "10:00", 2)
     assert limit_error("Study Room", "09:00", "10:00", 1) is None
 
 
 def test_summary_line_for_the_booking_form():
-    assert rule_for("Academic Support Session").summary == "09:00–17:00 · up to 1 hr · once a day"
+    assert rule_for("Academic Support Session").summary == "09:00–17:00 · up to 1 hour · once a day"
 
 
 # ---------------- departments ----------------

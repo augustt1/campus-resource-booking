@@ -83,6 +83,12 @@ def NavBar(user, active):
             links = [l for l in links if _may_see(l[2], role)]
             if not _may_see(who, role) or not links:
                 continue
+            if len(links) == 1:
+                # A drop-down with one item is just a link (admins: Bookings -> All bookings).
+                path = links[0][0]
+                items.append(A(_icon(NAV_ICONS[label], 17), label, count(path), href=path,
+                               cls="nav-link active" if active == path else "nav-link"))
+                continue
             here = any(active == path for path, _, _ in links)
             total = sum(badges.get(path, 0) for path, _, _ in links)
             items.append(Details(
@@ -590,9 +596,21 @@ padding:1px 6px;border-radius:6px;}
 .mc-cell.heat1{background:#e8eefb;} .mc-cell.heat2{background:#c9d6f4;} .mc-cell.heat3{background:#a3b8eb;}
 .mc-cell.heat4{background:#7d98e0;}
 .mc-heatnum{font-size:12px;font-weight:700;}
-.mc-mark{display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:700;}
+.mc-pills{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;}
+.mc-pill{display:inline-block;border-radius:999px;padding:2px 8px;font-size:11px;font-weight:700;line-height:1.4;
+text-decoration:none;white-space:nowrap;}
+.mc-pill.req{background:#f6b800;color:#3d2c00;}
+.mc-pill.closed{background:#efeae0;color:#3a372f;box-shadow:inset 0 0 0 1px #8a8478;}
+.mc-pill:hover{filter:brightness(.95);text-decoration:underline;}
 .mc-dayview{margin-top:14px;padding-top:12px;border-top:1px solid var(--border);}
 @media(max-width:700px){.mc-cell{min-height:56px;}.mc-cell .mc-item,.mc-more{display:none;}}
+/* Month view: the whole day is clickable (the day number's link covers the
+   cell); bookings and pills inside it stay clickable on top. */
+.mc-cell{position:relative;cursor:pointer;transition:box-shadow .15s;}
+.mc-cell .mc-daylink::after{content:"";position:absolute;inset:0;border-radius:inherit;}
+.mc-cell .mc-item,.mc-cell .mc-pill,.mc-cell .mc-more{position:relative;z-index:1;}
+.mc-cell:hover{box-shadow:inset 0 0 0 2px var(--dark);}
+.mc-cell.today:hover{box-shadow:inset 0 0 0 2px #e63027;}
 .book-card{padding:18px 20px;margin-bottom:18px;}
 .book-bar{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;align-items:end;}
 .book-bar .field{margin:0;}
@@ -652,7 +670,16 @@ box-shadow:inset 0 0 0 1px #8a8478;}
 .mc-item.over{opacity:.5;}
 .mc-col.past{opacity:.55;}
 .mc-week.campus .mc-item{flex-wrap:wrap;row-gap:0;}
-.mc-week.campus .mc-what{white-space:normal;overflow:visible;flex-basis:100%;line-height:1.25;font-size:12px;}
+.mc-week.campus .mc-what{white-space:normal;overflow:visible;flex-basis:100%;line-height:1.25;font-size:12px;
+overflow-wrap:break-word;hyphens:auto;-webkit-hyphens:auto;}
+/* A narrower laptop window (seven columns of ~100px): a little more room per name so
+   whole words fit ("Collaboration", "Consultation") instead of splitting. */
+@media(max-width:1100px) and (min-width:861px){
+  .mc-week{gap:5px;}
+  .mc-week .mc-col{padding:6px 5px;}
+  .mc-week.campus .mc-item{padding:4px 5px;}
+  .mc-week.campus .mc-what{font-size:11px;}
+}
 .btn-plus{display:inline-block;vertical-align:middle;margin:0 7px 0 0;position:relative;top:-2px;}
 /* Calendar Filters button and its panel (staff and admins). */
 .cal-filters{position:relative;}
@@ -686,13 +713,44 @@ font-family:inherit;cursor:pointer;}
 .cf-summary{font-size:13px;color:var(--muted);margin:-4px 0 12px;}
 @media(max-width:760px){.cf-panel{right:auto;left:0;}}
 /* Week view cap: hidden entries, the per-day "+N more" and the Expand switch. */
-html:not(.cal-expanded) .mc-col:not(.open) .mc-more-item{display:none;}
+html:not(.cal-expanded) .mc-more-item{display:none;}
 .mc-day-more{align-self:stretch;border:1px dashed var(--border);background:transparent;border-radius:8px;padding:5px 7px;
 font:700 12px/1.2 inherit;font-family:inherit;color:var(--muted);cursor:pointer;text-align:left;}
 .mc-day-more:hover{border-color:var(--dark);color:var(--dark);}
-.mc-day-more .when-open,.mc-col.open .mc-day-more .when-closed{display:none;}
-.mc-col.open .mc-day-more .when-open{display:inline;}
 html.cal-expanded .mc-day-more{display:none;}
+.rq-clash{color:#97180f;margin-bottom:3px;}
+.ri-clash{margin:10px 0 0;font-size:14px;}
+/* Month view: a clicked day's bookings, grouped by hour, two to a row. */
+.dl-sum{font-weight:600;color:var(--muted);margin-left:4px;}
+.dl-list{display:flex;flex-direction:column;gap:10px;}
+.dl-group{display:grid;grid-template-columns:56px minmax(0,1fr);gap:10px;align-items:start;}
+.dl-hour{font-weight:800;font-size:14px;padding-top:9px;font-variant-numeric:tabular-nums;}
+.dl-rows{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;}
+.dl-row{display:flex;align-items:center;gap:10px;min-width:0;padding:8px 12px;border:0;border-left:4px solid #1f4bb8;
+border-radius:0 10px 10px 0;background:#fff;color:var(--dark);font:inherit;text-align:left;cursor:pointer;
+text-decoration:none;box-shadow:0 0 0 1px rgba(0,0,0,.05);transition:box-shadow .15s,transform .15s;}
+.dl-row:hover{box-shadow:0 4px 12px rgba(0,0,0,.1);transform:translateY(-1px);}
+.dl-row.s-pending{border-left-color:#f6b800;} .dl-row.s-no_show{border-left-color:#e63027;}
+.dl-row.s-blocked{border-left-color:#8a8478;background:repeating-linear-gradient(135deg,#f6f3ec 0 6px,#fff 6px 12px);}
+.dl-row.s-wait{border-left-color:#1f4bb8;border-left-style:dashed;}
+.dl-row.over{opacity:.6;}
+.dl-text{display:flex;flex-direction:column;min-width:0;}
+.dl-name{font-size:14px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.dl-meta{font-size:12px;color:var(--muted);}
+.dl-who{margin-left:auto;font-size:13px;color:var(--muted);white-space:nowrap;padding-left:8px;}
+.dl-tag{display:inline-block;margin-left:7px;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:700;
+vertical-align:1px;background:#e4ded2;color:#3a372f;}
+.dl-tag.s-pending{background:#f6b800;color:#3d2c00;} .dl-tag.s-no_show{background:#fbd9d4;color:#97180f;}
+.dl-tag.s-wait{background:#dfe6f7;color:#14317a;}
+.mc-dayview:not(.open) .dl-group.dl-more{display:none;}
+html.cal-expanded .mc-dayview .dl-group.dl-more{display:grid;}
+@media(max-width:760px){.dl-rows{grid-template-columns:1fr;}}
+/* Month view: a clicked day lists 8, then "Show all". */
+.mc-dayview.open .mc-more-item{display:flex;}
+.mc-day-all .when-open,.mc-dayview.open .mc-day-all .when-closed{display:none;}
+.mc-dayview.open .mc-day-all .when-open{display:inline;}
+html.cal-expanded .mc-day-all{display:none;}
+.mc-shape.heat{width:30px;border-radius:3px;background:linear-gradient(90deg,#e8eefb,#a3b8eb,#7d98e0);}
 .mc-expand-row{display:flex;justify-content:center;margin-top:12px;}
 .mc-expand .when-open,html.cal-expanded .mc-expand .when-closed{display:none;}
 html.cal-expanded .mc-expand .when-open{display:inline;}
@@ -724,6 +782,11 @@ color:var(--muted);font-size:16px;line-height:1;cursor:pointer;}
   .mc-week{grid-template-columns:1fr!important;}
   .mc-week .mc-col.past{display:none;}
   .mc-week .mc-col{display:grid;grid-template-columns:64px minmax(0,1fr) auto;align-items:start;gap:8px;min-height:0;}
+  /* Day name on the left, "+" on the right, and everything else (the
+     "+N earlier" / "+N more" buttons and the bookings) in the middle. */
+  .mc-week .mc-col>.mc-head{grid-column:1;grid-row:1 / span 3;}
+  .mc-week .mc-col>.mc-day-more,.mc-week .mc-col>.mc-items,.mc-week .mc-col>.mc-free{grid-column:2;}
+  .mc-week .mc-col>.mc-add{grid-column:3;grid-row:1;}
   .mc-week .mc-free{padding-top:2px;}
 }
 .ri-head{position:sticky;top:0;z-index:2;background:#fff;margin:-22px -24px 0;padding:22px 24px 10px;}
@@ -946,6 +1009,9 @@ border-radius:14px;font-variant-numeric:tabular-nums;background:#f2ede3;}
 .find-card{border:1px solid var(--border);border-radius:14px;padding:14px;display:flex;flex-direction:column;justify-content:space-between;}
 .find-card.best{border-color:var(--primary);box-shadow:inset 0 0 0 1px var(--primary);}
 .cal-more a{font-weight:600;color:var(--dark);text-decoration:underline;}
+/* A "Go to ... →" link: the arrow already says it is a link, like Back links. */
+.cal-more a.arrow-link{text-decoration:none;}
+.cal-more a.arrow-link:hover{text-decoration:underline;text-underline-offset:3px;}
 .myweek{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px;}
 .myweek .mw-day{border:1px solid var(--border);border-radius:12px;padding:8px;min-height:92px;font-size:12px;}
 .myweek .mw-day.today{border-color:var(--primary);box-shadow:inset 0 0 0 1px var(--primary);}
@@ -1048,13 +1114,11 @@ T td{border-bottom:1px solid var(--line);}
 T tr:hover{background:transparent;}
 T tbody tr:nth-child(even) td{background:rgba(242,237,227,.55);}
 T .badge{display:inline-flex;align-items:center;gap:6px;padding:4px 11px;font-weight:700;}
-T .badge::before{content:"";flex:none;width:9px;height:9px;border-radius:2px;background:currentColor;}
 T .badge.confirmed{background:var(--blue-t);color:#14317a;}
 T .badge.cancelled,T .badge.declined,T .badge.no_show{background:var(--red-t);color:#97180f;}
-T .badge.cancelled::before,T .badge.declined::before,T .badge.no_show::before{border-radius:50%;}
 T .badge.pending{background:var(--yel-t);color:#6b4f00;}
-T .badge.pending::before{width:10px;border-radius:0;clip-path:polygon(50% 0,100% 100%,0 100%);}
 T .badge.completed,T .badge.inactive,T .badge.blocked{background:#e4ded2;color:#3a372f;}
+/* Status tags are just the word on its colour, with no shape in front (everywhere). */
 T .btn{border-radius:999px;padding:10px 18px;font-weight:700;}
 T .btn-sm{padding:6px 13px;}
 T .btn-primary{background:var(--yel);color:var(--ink);}
@@ -1726,7 +1790,7 @@ def StatsRow(*items):
     return Div(*items, cls="stats-row")
 
 
-STATUS_TEXT = {"pending": "Awaiting approval", "no_show": "No show"}
+STATUS_TEXT = {"pending": "Awaiting approval", "no_show": "No-show"}
 
 
 def StatusBadge(status):
@@ -2041,9 +2105,10 @@ CAL_ROW = 30          # pixels per hour: compact, so a working day fits on one s
 ALL_DAY_MINUTES = 12 * 60   # a booking or block this long goes in the all-day strip
 
 CALENDAR_JS = r"""
-// Week view: busy days show their first few bookings. "+N more" opens one
-// day; "Expand calendar" opens the whole week and is remembered on this
-// computer. The class sits on <html>, so it survives the calendar being
+// Week view: busy days show their first few bookings. "+N more", "+N
+// earlier" and "Expand calendar" all open the whole week (opening one day
+// alone stretched the row and left gaps under the others); the choice is
+// remembered on this computer. The class sits on <html>, so it survives the calendar being
 // redrawn when you move between weeks.
 (function () {
   var root = document.documentElement;
@@ -2053,20 +2118,14 @@ CALENDAR_JS = r"""
     document.querySelectorAll('.mc-expand').forEach(function (b) { b.setAttribute('aria-expanded', on ? 'true' : 'false'); });
   }
   document.addEventListener('click', function (e) {
-    var all = e.target.closest('.mc-expand');
+    var one = e.target.closest('.mc-day-all');
+    if (one) { one.closest('.mc-dayview').classList.toggle('open'); return; }
+    var all = e.target.closest('.mc-expand, .mc-day-more');
     if (all) {
       var on = root.classList.toggle('cal-expanded');
       try { localStorage.setItem('calExpanded', on ? '1' : '0'); } catch (err) {}
-      document.querySelectorAll('.mc-col.open').forEach(function (c) { c.classList.remove('open'); });
       sync();
       if (!on) { var cal = document.getElementById('mycal'); if (cal && cal.getBoundingClientRect().top < 0) cal.scrollIntoView(); }
-      return;
-    }
-    var day = e.target.closest('.mc-day-more');
-    if (day) {
-      var col = day.closest('.mc-col');
-      var open = col.classList.toggle('open');
-      day.setAttribute('aria-expanded', open ? 'true' : 'false');
     }
   });
   document.addEventListener('DOMContentLoaded', sync);

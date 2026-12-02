@@ -1490,9 +1490,10 @@ def test_admin_calendar_shows_everything_with_layers(client, sign_in_as, cal):
 def test_admin_month_view_is_a_heatmap_with_requests_and_blocks(client, sign_in_as, cal):
     sign_in_as(ADMIN)
     card = client.get("/calendar/mine?view=month").text
-    assert "heat" in card and "Requests waiting" in card and 'title="Blocks"' in card
+    assert "heat" in card and ">1 request<" in card and ">1 closed<" in card       # labelled pills
+    assert 'class="mc-pill req"' in card and "mc-mark" not in card
     day = client.get(f"/calendar/mine?view=month&day={date.today().isoformat()}").text
-    assert "Block a room on this day" in day and "Library Room" in day
+    assert "Block a resource on this day" in day and "Library Room" in day
 
 
 def test_calendar_moves_by_week_and_month_in_place(client, sign_in_as, cal):
@@ -1620,7 +1621,8 @@ def test_admins_find_rooms_rather_than_book_them(client, sign_in_as, monkeypatch
     monkeypatch.setattr(main, "list_resources", lambda **kw: [])
     sign_in_as(ADMIN)
     page = client.get("/book?view=day").text
-    assert "<title>Find a room" in page and "My bookings" not in page and "All bookings" in page
+    assert "<title>Find a room" in page and "My bookings" not in page
+    assert 'href="/bookings" class="nav-link' in page          # one item, so a plain link, not a menu
 
 
 def test_a_clash_with_your_own_booking_offers_a_clear_slot(monkeypatch):
@@ -2093,7 +2095,7 @@ def test_an_ended_booking_offers_book_again_not_check_out(client, sign_in_as, mo
     monkeypatch.setattr(main, "get_resource", lambda rid: {**ROOM, "features": "", "floor": "", "capacity": 4})
     page = client.get("/bookings/7/panel").text
     assert "Book again" in page and "Check out" not in page and "Confirmed" not in page
-    assert "Finished at" in page and 'loading="lazy"' in page       # the map shows, loaded lazily
+    assert "Finished at" not in page and 'loading="lazy"' in page   # the time is in the header; map loads lazily
 
 
 def test_room_info_speaks_to_the_reader(client, sign_in_as, monkeypatch):
@@ -2152,7 +2154,7 @@ def test_a_room_closed_for_maintenance_is_not_a_job(client, sign_in_as, dash, mo
     page = client.get("/").text
     assert "All clear" in page
     if main.datetime.now().strftime("%H:%M") < "23:59":
-        assert "1 room closed" in page
+        assert "1\u00a0room\u00a0closed" in page.replace("&nbsp;", "\u00a0")    # kept on one line
 
 
 def _pending_req(bid, start, end, made_days_ago=0):
@@ -2167,7 +2169,7 @@ def test_needs_you_finds_clashes_and_old_requests():
     t = {"no_shows_today": 0}
     jobs = main._needs_you({}, t, [_pending_req(1, "10:00", "11:00", 3), _pending_req(2, "10:30", "11:30")], now)
     titles = [j["title"] for j in jobs]
-    assert "2 requests clash" in titles and "1 waiting 2+ days" in titles
+    assert "2 requests clash" in titles and "1 request waiting 2+ days" in titles
     assert all(j["about"] == "requests" for j in jobs)
     # Decide one of them and both jobs go away by themselves.
     assert main._needs_you({}, t, [_pending_req(2, "10:30", "11:30")], now) == []
@@ -2302,3 +2304,140 @@ def test_staff_filter_is_their_department(client, sign_in_as, dash):
 def test_students_have_no_filters_button(client, sign_in_as, dash):
     sign_in_as(STUDENT)
     assert 'class="cal-filters"' not in client.get("/calendar/mine?view=week").text
+
+
+# ---- Final dashboard pass: wording that is true and clear ----
+
+def test_decision_list_says_soonest_first_and_flags_clashes(client, sign_in_as, dash, monkeypatch):
+    sign_in_as(ADMIN)
+    a = {**_pending_req(1, "10:00", "12:00"), "user_name": "Callum Rahman"}
+    b = {**_pending_req(2, "11:00", "13:00"), "user_name": "Kofi Adeyemi"}
+    monkeypatch.setattr(main, "list_pending", lambda: [a, b])
+    monkeypatch.setattr(main, "my_overlaps", lambda *x: [])
+    page = client.get("/").text
+    assert "Soonest first" in page and "Oldest first" not in page
+    assert "Clashes with Kofi Adeyemi" in page and "Clashes with Callum Rahman" in page
+
+
+def test_in_use_tile_says_nothing_is_running(client, sign_in_as, dash, monkeypatch):
+    sign_in_as(ADMIN)
+    snap = main.today_snapshot()
+    monkeypatch.setattr(main, "today_snapshot", lambda: {**snap, "in_use_now": 0, "checked_in_now": 0})
+    page = client.get("/").text
+    assert "Nothing running right now" in page and "resources with a booking running" not in page
+
+
+def test_one_old_request_is_not_called_the_oldest():
+    jobs = main._needs_you({}, {"no_shows_today": 0}, [_pending_req(1, "10:00", "11:00", 3)], main.datetime.now())
+    assert jobs[0]["title"] == "1 request waiting 2+ days" and jobs[0]["detail"].startswith("Asked ")
+    two = main._needs_you({}, {"no_shows_today": 0},
+                          [_pending_req(1, "10:00", "11:00", 3), {**_pending_req(2, "15:00", "16:00", 4), "resource_id": 9}],
+                          main.datetime.now())
+    assert two[0]["title"] == "2 requests waiting 2+ days" and two[0]["detail"].startswith("Oldest asked ")
+
+
+def test_today_offers_earlier_bookings_at_the_top(client, sign_in_as, dash, monkeypatch):
+    sign_in_as(ADMIN)
+    today = date.today().isoformat()
+    rows = _busy_day(12, day=today)
+    monkeypatch.setattr(main, "bookings_between", lambda a, b: rows)
+    now = main.datetime.now()
+    shown = main._cal_shown(list(range(12)), rows, today)
+    page = client.get(f"/?cal=1&view=week&from={today}").text
+    earlier, later = min(shown), 12 - max(shown) - 1
+    if earlier:
+        page = page.replace("&nbsp;", "\u00a0")
+        assert f"+{earlier} earlier" in page and page.index(f"+{earlier} earlier") < page.index("Room\u00a00<")
+    if later:
+        assert f"+{later} more" in page
+
+
+def test_booking_panel_says_status_and_place_once(client, sign_in_as, monkeypatch):
+    rows = {r["booking_id"]: r for r in _cal_rows()}
+    monkeypatch.setattr(main, "get_booking", lambda bid: rows.get(bid))
+    monkeypatch.setattr(main, "get_resource", lambda rid: {"capacity": 6, "features": "Whiteboard", "floor": "Ground floor"})
+    sign_in_as(ADMIN)
+    panel = client.get("/bookings/2/panel").text
+    assert "<dt>Status</dt>" not in panel                          # the badge under the title says it
+    assert panel.count("Library · Ground floor · LIB-101") == 1    # the Where row, with the floor
+    assert "up to 4 hours · twice a day" in panel                  # Study Room: 4 hours, twice a day
+    detail = main._calendar_detail(rows[2], ADMIN, True, True, "/")
+    assert "Status" in main.to_xml(detail)                            # the fallback pop-up keeps its status row
+
+
+# ---- Second dashboard check ----
+
+def test_request_panel_wording_and_clash(client, sign_in_as, monkeypatch):
+    rows = {r["booking_id"]: r for r in _cal_rows()}
+    req = {**rows[3], "booking_date": TOMORROW}
+    rival = {**req, "booking_id": 9, "user_name": "Kofi Adeyemi", "start_time": "10:30", "end_time": "11:30"}
+    monkeypatch.setattr(main, "get_booking", lambda bid: req if bid == 3 else rows.get(bid))
+    monkeypatch.setattr(main, "get_resource", lambda rid: {"capacity": 6, "features": "", "floor": ""})
+    monkeypatch.setattr(main, "list_pending", lambda: [req, rival])
+    sign_in_as(ADMIN)
+    panel = client.get("/bookings/3/panel").text
+    assert "Requested by" in panel and "Booked by" not in panel
+    assert "Room&#x27;s department" in panel or "Room's department" in panel
+    assert "This is a request. The room isn" in panel and "Clashes with Kofi Adeyemi" in panel
+
+
+def test_block_panel_wording(client, sign_in_as, monkeypatch):
+    rows = {r["booking_id"]: r for r in _cal_rows()}
+    monkeypatch.setattr(main, "get_booking", lambda bid: rows.get(bid))
+    monkeypatch.setattr(main, "get_resource", lambda rid: {"capacity": 6, "features": "", "floor": ""})
+    sign_in_as(ADMIN)
+    panel = client.get("/bookings/4/panel").text
+    assert "so nobody can book it at this time" in panel and "booked then" not in panel
+
+
+def test_week_count_is_bookings_only(client, sign_in_as, dash, monkeypatch):
+    sign_in_as(ADMIN)
+    busy = _busy_day(5) + [{**_busy_day(1)[0], "booking_id": 999, "status": "pending"},
+                           {**_busy_day(1)[0], "booking_id": 998, "status": "blocked"}]
+    monkeypatch.setattr(main, "bookings_between", lambda a, b: busy)
+    page = client.get(f"/?cal=1&view=week&from={TOMORROW}").text
+    assert 'title="5 bookings on this day"' in page
+
+
+def test_month_day_list_shows_eight_then_show_all(client, sign_in_as, dash, monkeypatch):
+    sign_in_as(ADMIN)
+    monkeypatch.setattr(main, "bookings_between", lambda a, b: _busy_day(12))
+    page = client.get(f"/?cal=1&view=month&from={TOMORROW}&day={TOMORROW}").text
+    assert "Show all 12" in page and "Lighter to darker: quieter to busier" in page
+    assert "No-show</span>" not in page.split('class="wcal-legend"')[1][:800]
+
+
+def test_calendar_names_keep_their_number():
+    assert main._keep_tail("Collaboration Hub 1") == "Collaboration Hub 1"
+    assert main._keep_tail("Library Study Room 3.04") == "Library Study Room\u00a03.04"
+    assert main._keep_tail("Humanities H0.52") == "Humanities H0.52"        # long codes may move down whole
+    assert main._keep_tail("Maths and Stats Drop-in") == "Maths and Stats Drop\u2011in"
+    assert main._keep_tail("Library") == "Library"
+
+
+
+def test_a_future_booking_cannot_be_marked_completed(client, sign_in_as, monkeypatch):
+    rows = {r["booking_id"]: r for r in _cal_rows()}
+    future = {**rows[2], "booking_date": TOMORROW}
+    monkeypatch.setattr(main, "get_booking", lambda bid: future)
+    monkeypatch.setattr(main, "get_resource", lambda rid: {"capacity": 6, "features": "", "floor": ""})
+    sign_in_as(ADMIN)
+    panel = client.get("/bookings/2/panel").text
+    assert "Cancel booking" in panel and "Mark completed" not in panel
+
+
+def test_no_show_is_hyphenated_and_blocks_say_out_of_use(client, sign_in_as, dash, monkeypatch):
+    assert main.STATUS_LABELS["no_show"] == "No-show"
+    sign_in_as(ADMIN)
+    rows = _cal_rows()
+    monkeypatch.setattr(main, "bookings_between", lambda a, b: rows)
+    page = client.get("/?cal=1&view=week").text
+    assert "· Out of use" in page and "· Unavailable" not in page
+
+
+
+def test_hover_text_matches_the_panel_for_an_ended_booking():
+    ended = {**_cal_rows()[1], "booking_date": "2020-01-01", "status": "confirmed", "checked_in": None}
+    assert main._status_word(ended) == "Ended · no check-in"
+    assert main._status_word({**ended, "checked_in": "10:01"}) == "Ended"
+    assert main._status_word({**ended, "status": "blocked"}) == "Out of use"

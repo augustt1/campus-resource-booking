@@ -114,10 +114,15 @@ class Rule:
 
     @property
     def summary(self):
-        """'09:00–21:00 · up to 2 hrs · once a day' for the booking form."""
-        times = "once a day" if self.per_day == 1 else f"{self.per_day} times a day"
-        text = f"{self.hours_text} · up to {self.max_hours:g} hr{'s' if self.max_hours != 1 else ''} · {times}"
+        """'09:00–21:00 · up to 2 hours · twice a day' for the booking form."""
+        text = f"{self.hours_text} · up to {self.max_hours:g} hour{'s' if self.max_hours != 1 else ''} · " \
+               f"{_how_often(self.per_day)} a day"
         return text + " · staff only" if self.staff_only else text
+
+
+def _how_often(n):
+    """'once', 'twice', '3 times'."""
+    return {1: "once", 2: "twice"}.get(n, f"{n} times")
 
 
 TYPE_RULES = {
@@ -164,7 +169,7 @@ def limit_error(resource_type, start_time, end_time, already_today):
         return (f"{resource_type} can be booked for up to {rule.max_hours:g} "
                 f"hour{'s' if rule.max_hours != 1 else ''} at a time, so others get a turn.")
     if already_today >= rule.per_day:
-        times = "once" if rule.per_day == 1 else f"{rule.per_day} times"
+        times = _how_often(rule.per_day)
         return f"You can book this {resource_type.lower()} {times} a day. Choose another day or another resource."
     return None
 

@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 
 STATUSES = ("confirmed", "completed", "cancelled", "no_show", "pending", "declined", "blocked")
 STATUS_LABELS = {"confirmed": "Confirmed", "completed": "Completed", "cancelled": "Cancelled",
-                 "no_show": "No show", "pending": "Awaiting approval", "declined": "Declined",
+                 "no_show": "No-show", "pending": "Awaiting approval", "declined": "Declined",
                  "blocked": "Unavailable"}
 # Admins do not book. They block a resource instead: it is out of use for
 # a reason (maintenance, an exam...) and nobody can book it then.
