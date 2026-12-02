@@ -246,6 +246,19 @@ transform-origin:top left;animation:dp-in .14s cubic-bezier(.2,.8,.2,1);}
 @keyframes dp-in{from{opacity:0;transform:translateY(-4px) scale(.98);}to{opacity:1;transform:none;}}
 @media(prefers-reduced-motion:reduce){.dp-pop{animation:none;}}
 .dp-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;}
+.dp-pop-list{padding:6px;}
+.dp-options{display:flex;flex-direction:column;gap:2px;max-height:460px;overflow-y:auto;}
+.dp-option{display:block;width:100%;text-align:left;border:0;background:transparent;border-radius:10px;
+padding:10px 12px;font:500 14px/1.2 inherit;font-family:inherit;color:var(--dark);cursor:pointer;}
+.dp-option:hover,.dp-option:focus-visible{background:var(--bg);outline:none;}
+.dp-option.sel{background:var(--dark);color:#fff;font-weight:700;}
+.dp-option[hidden],.dp-group[hidden]{display:none;}
+.dp-group+.dp-group,.dp-option+.dp-group{margin-top:6px;}
+.dp-group-head{padding:8px 12px 4px;font-size:11px;font-weight:800;letter-spacing:.5px;text-transform:uppercase;color:var(--muted);}
+.dp-find{width:100%;height:38px;margin:0 0 6px;padding:0 12px;border:1px solid var(--border);border-radius:10px;
+font:inherit;font-size:14px;background:#fff;}
+.dp-compact .dp-trigger{height:38px;font-weight:500;font-size:14px;}
+[data-theme=bauhaus] .dp-compact .dp-trigger{border-radius:999px;}
 .dp-title{font-weight:700;font-size:15px;letter-spacing:-.2px;padding-left:6px;}
 .dp-nav{display:flex;gap:4px;}
 .dp-nav button{width:32px;height:32px;display:grid;place-items:center;border:none;border-radius:8px;
@@ -865,9 +878,44 @@ transition:left .15s;box-shadow:0 1px 2px rgba(0,0,0,.25);}
 @media(max-width:900px){.block-grid{grid-template-columns:repeat(2,minmax(0,1fr));}}
 .block-grid #all-day{height:44px;width:100%;}
 .rc-head{display:flex;justify-content:space-between;align-items:baseline;}
-.rc-list{max-height:420px;overflow:auto;border:1px solid var(--border);border-radius:16px;margin-top:8px;}
-.rc-row{display:grid;grid-template-columns:auto auto minmax(0,1fr) auto auto;gap:10px;align-items:center;
-padding:8px 12px;border-bottom:1px solid var(--border);cursor:pointer;}
+.rc-list{border:1px solid var(--border);border-radius:16px;margin-top:10px;overflow:hidden;}
+.rc-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:12px;align-items:center;
+padding:9px 14px;border-top:1px solid var(--border);cursor:pointer;}
+.rc-text{min-width:0;}
+.rc-info{border:0;background:none;padding:0;font:600 12px/1.2 inherit;font-family:inherit;color:var(--muted);cursor:pointer;}
+.rc-info:hover{color:var(--dark);text-decoration:underline;text-underline-offset:3px;}
+.rc-types{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;}
+.rc-type{cursor:pointer;font:inherit;}
+.rc-type[aria-pressed=true]{background:var(--dark);color:#fff;border-color:var(--dark);}
+.rc-chosen{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:10px;padding:8px 10px;border-radius:12px;
+background:#fff;}
+.rc-chosen[hidden]{display:none;}
+.rc-picks{display:contents;}
+.rc-pick{border:0;border-radius:999px;padding:3px 10px;background:#1f4bb8;color:#fff;font:600 12px/1.4 inherit;
+font-family:inherit;cursor:pointer;}
+.rc-pick:hover{background:#163a91;}
+.rc-pick{display:inline-flex;align-items:center;gap:6px;}
+/* The tick box: no outline after a mouse click (keyboard focus still shows one). */
+.rc .rc-row input[type=checkbox]:focus:not(:focus-visible){outline:none;box-shadow:none;}
+.rc .rc-row input[type=checkbox]:focus-visible{outline:2px solid var(--dark);outline-offset:2px;box-shadow:none;}
+.rc-clear{margin-left:auto;border:0;background:none;font:600 12px/1 inherit;font-family:inherit;color:var(--muted);
+text-decoration:none;cursor:pointer;}
+.rc-clear:hover{color:var(--dark);text-decoration:underline;text-underline-offset:3px;}
+.rc-building{border-top:1px solid var(--border);}
+.rc-building:first-child{border-top:0;}
+.rc-building[hidden]{display:none;}
+.rc-bhead{display:flex;align-items:center;gap:10px;padding:11px 14px;cursor:pointer;list-style:none;}
+.rc-bhead::-webkit-details-marker{display:none;}
+.rc-bhead::before{content:"▸";font-size:12px;color:var(--muted);transition:transform .15s;}
+.rc-building[open]>.rc-bhead::before{transform:rotate(90deg);}
+.rc-bname{font-weight:800;font-size:14px;}
+.rc-bcount{font-size:12px;color:var(--muted);}
+.rc-bpicked{font-size:12px;font-weight:700;color:#1f4bb8;}
+.rc-bhead .spacer{flex:1;}
+.rc-all{border:0;background:none;font:600 12px/1 inherit;font-family:inherit;color:var(--muted);text-decoration:none;
+cursor:pointer;}
+.rc-all:hover{color:var(--dark);text-decoration:underline;text-underline-offset:3px;}
+.rc-rows{background:#fff;}
 .rc-row:last-child{border-bottom:0;}
 .rc-row:has(input:checked){background:#fff6d6;}
 .rc-row .rp-icon{width:30px;height:30px;font-size:14px;}
@@ -1172,7 +1220,9 @@ T .field input,T .field select,T .field textarea,T .dp-trigger{background:var(--
 T .field input:focus,T .field select:focus,T .field textarea:focus,T .dp-trigger:focus-visible,T .dp-trigger[aria-expanded=true]{border-color:var(--ink);box-shadow:0 0 0 4px rgba(22,22,22,.1);}
 T .dp-pop{background:var(--card);border-color:var(--line);border-radius:22px;}
 T .dp-day.today{box-shadow:inset 0 0 0 1.5px var(--red);color:var(--red);}
+T .dp-day.sel,T .dp-day.sel:hover{background:var(--primary);color:#fff;font-weight:700;box-shadow:none;}
 T .dp-time{background:var(--card);border-color:var(--line);}
+T .dp-time.sel,T .dp-time.sel:hover,T .dp-time.sel:disabled{background:var(--primary);border-color:var(--primary);color:#fff;}
 T .dp-foot button{color:var(--ink);}
 T .chip{background:var(--card);border-color:var(--line);}
 T .chip[aria-pressed=true],T .chip[aria-current=true]{background:var(--ink);border-color:var(--ink);color:#fff;}
@@ -1274,6 +1324,7 @@ PICKER_JS = r"""
   }
   function mins(t) { var p = t.split(':').map(Number); return p[0] * 60 + p[1]; }
   function hhmm(m) { return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); }
+  function shown(t) { return t; }
   function el(tag, cls, html) {
     var e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -1285,8 +1336,9 @@ PICKER_JS = r"""
   // Shared shell: swaps the input for a trigger button plus a floating pop-up.
   // describe() -> text shown on the trigger; paint(api) fills the pop-up.
   function attach(input, icon, describe, paint, beforeOpen) {
-    var labelText = (input.labels && input.labels[0]) ? input.labels[0].textContent : 'Value';
-    input.type = 'hidden';
+    var labelText = (input.labels && input.labels[0]) ? input.labels[0].textContent
+                    : (input.getAttribute('aria-label') || 'Value');
+    if (input.tagName === 'SELECT') input.hidden = true; else input.type = 'hidden';
     var wrap = el('div', 'dp');
     var btn = el('button', 'dp-trigger');
     btn.setAttribute('aria-haspopup', 'dialog');
@@ -1297,6 +1349,9 @@ PICKER_JS = r"""
     pop.hidden = true;
     input.after(wrap);
     wrap.append(btn, pop);
+    input.dataset.enhanced = '1';
+    // Filter boxes (outside forms) keep their smaller, rounder look.
+    if (input.classList.contains('rp-input')) wrap.classList.add('dp-compact');
 
     function paintTrigger() {
       btn.innerHTML = '<span>' + describe() + '</span>' + icon;
@@ -1350,6 +1405,70 @@ PICKER_JS = r"""
     window.addEventListener('resize', function () { if (!pop.hidden) place(); });
     input.addEventListener('change', paintTrigger);
     paintTrigger();
+  }
+
+  // Drop-down lists: the same pop-up as the date and time pickers instead of the
+  // browser's grey menu. The real <select> stays (hidden), so forms work as before.
+  var CHEVRON = SVG.replace('"18" height="18"', '"16" height="16"') + '<path d="m6 9 6 6 6-6"/></svg>';
+  function enhanceSelect(select) {
+    function current() { var o = select.options[select.selectedIndex]; return o ? o.textContent : 'Choose'; }
+    function paint(api) {
+      var pop = api.pop;
+      pop.innerHTML = '';
+      pop.classList.add('dp-pop-list');
+      pop.style.width = Math.max(240, select.nextElementSibling.offsetWidth) + 'px';
+      var list = el('div', 'dp-options');
+      function option(o) {
+        var b = el('button', 'dp-option' + (o.selected ? ' sel' : ''));
+        b.textContent = o.textContent;
+        b.dataset.value = o.value;
+        b.dataset.search = o.textContent.toLowerCase() + ' ' + ((o.parentNode.label || '') + '').toLowerCase();
+        b.setAttribute('role', 'option');
+        b.setAttribute('aria-selected', o.selected ? 'true' : 'false');
+        return b;
+      }
+      // Options grouped under a heading (e.g. rooms by building) keep their headings.
+      Array.prototype.forEach.call(select.children, function (c) {
+        if (c.tagName === 'OPTGROUP') {
+          var g = el('div', 'dp-group');
+          g.append(el('div', 'dp-group-head', c.label));
+          Array.prototype.forEach.call(c.children, function (o) { g.append(option(o)); });
+          list.append(g);
+        } else if (c.tagName === 'OPTION') {
+          list.append(option(c));
+        }
+      });
+      // A long list gets a search box at the top.
+      if (select.options.length > 12) {
+        var find = el('input', 'dp-find');
+        find.type = 'search'; find.placeholder = 'Search…';
+        find.setAttribute('aria-label', 'Search ' + api.label.toLowerCase());
+        find.oninput = function () {
+          var q = find.value.trim().toLowerCase();
+          list.querySelectorAll('.dp-option').forEach(function (b) { b.hidden = q && b.dataset.search.indexOf(q) === -1; });
+          list.querySelectorAll('.dp-group').forEach(function (g) { g.hidden = !g.querySelector('.dp-option:not([hidden])'); });
+        };
+        find.onkeydown = function (e) {
+          if (e.key === 'ArrowDown') { e.preventDefault(); var f = list.querySelector('.dp-option:not([hidden])'); if (f) f.focus(); }
+          if (e.key === 'Enter') e.preventDefault();
+        };
+        pop.append(find);
+        setTimeout(function () { find.focus(); }, 0);
+      }
+      list.onclick = function (e) {
+        var b = e.target.closest('.dp-option');
+        if (b) api.commit(b.dataset.value);
+      };
+      list.onkeydown = function (e) {
+        if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+        e.preventDefault();
+        var all = Array.prototype.slice.call(list.querySelectorAll('.dp-option:not([hidden])'));
+        var i = all.indexOf(document.activeElement) + (e.key === 'ArrowDown' ? 1 : -1);
+        if (all[i]) all[i].focus();
+      };
+      pop.append(list);
+    }
+    attach(select, CHEVRON, current, paint);
   }
 
   function enhanceDate(input) {
@@ -1425,14 +1544,14 @@ PICKER_JS = r"""
       pop.innerHTML = '';
       var head = el('div', 'dp-head');
       head.append(el('div', 'dp-title', api.label));
-      head.append(el('div', 'dp-hint', hhmm(lo) + ' to ' + hhmm(hi)));
+      head.append(el('div', 'dp-hint', shown(hhmm(lo)) + ' to ' + shown(hhmm(hi))));
       pop.append(head);
       var grid = el('div', 'dp-times');
       var floor = (after && after.value) ? mins(after.value) : -1;
       var gone = nowFloor();
       for (var m = lo; m <= hi; m += step) {
         var t = hhmm(m);
-        var b = el('button', 'dp-time' + (t === input.value ? ' sel' : ''), t);
+        var b = el('button', 'dp-time' + (t === input.value ? ' sel' : ''), shown(t));
         b.dataset.time = t;
         if (m <= floor || m < gone) b.disabled = true;
         grid.append(b);
@@ -1444,7 +1563,7 @@ PICKER_JS = r"""
       pop.append(grid);
     }
 
-    attach(input, CLOCK, function () { return input.value || 'Select time'; }, paint);
+    attach(input, CLOCK, function () { return input.value ? shown(input.value) : 'Select time'; }, paint);
 
     // Switching the date to today: move a start time that has already gone to the next free slot.
     if (dateField) {
@@ -1471,10 +1590,15 @@ PICKER_JS = r"""
     }
   }
 
-  document.addEventListener('DOMContentLoaded', function () {
-    document.querySelectorAll('.field input[type=date]').forEach(enhanceDate);
-    document.querySelectorAll('.field input[type=time]').forEach(enhanceTime);
-  });
+  // Every date box, time box and drop-down in the app gets the matching pop-up.
+  // Parts of a page redrawn later (the dashboard calendar) call this again.
+  window.cbEnhance = function (root) {
+    root = root || document;
+    root.querySelectorAll('.field input[type=date]').forEach(function (x) { if (!x.dataset.enhanced) enhanceDate(x); });
+    root.querySelectorAll('.field input[type=time]').forEach(function (x) { if (!x.dataset.enhanced) enhanceTime(x); });
+    root.querySelectorAll('select:not([data-plain])').forEach(function (x) { if (!x.dataset.enhanced) enhanceSelect(x); });
+  };
+  document.addEventListener('DOMContentLoaded', function () { window.cbEnhance(document); });
 })();
 """
 
@@ -2387,17 +2511,83 @@ document.addEventListener('DOMContentLoaded', function () {
   var form = document.getElementById('block-form');
   if (!form) return;
   var search = document.getElementById('rc-search'), rows = form.querySelectorAll('.rc-row');
-  var count = form.querySelector('.rc-count');
-  function tally() { count.textContent = form.querySelectorAll('.rc-row input:checked').length + ' chosen'; }
+  var count = form.querySelector('.rc-count'), chosenBox = form.querySelector('.rc-chosen');
+  var picks = form.querySelector('.rc-picks'), none = form.querySelector('.rc-none');
+  var groups = form.querySelectorAll('.rc-building'), type = '';
+  // How many are ticked: in the heading, per building, and as chips at the top.
+  function tally() {
+    var ticked = form.querySelectorAll('.rc-row input:checked');
+    count.textContent = ticked.length + ' chosen';
+    groups.forEach(function (g) {
+      var n = g.querySelectorAll('.rc-row input:checked').length;
+      g.querySelector('.rc-bpicked').textContent = n ? n + ' chosen' : '';
+    });
+    if (picks) {
+      picks.innerHTML = '';
+      ticked.forEach(function (box) {
+        var b = document.createElement('button');
+        b.type = 'button'; b.className = 'rc-pick'; b.textContent = box.dataset.name;
+        b.title = 'Click to remove';
+        b.setAttribute('aria-label', 'Remove ' + box.dataset.name);
+        b.addEventListener('click', function () { box.checked = false; tally(); });
+        picks.appendChild(b);
+      });
+      chosenBox.hidden = !ticked.length;
+    }
+  }
+  // Search and the type chips narrow the list; a search opens every building it matches.
+  function narrow() {
+    var q = search ? search.value.trim().toLowerCase() : '', shown = 0;
+    groups.forEach(function (g) {
+      var here = 0;
+      g.querySelectorAll('.rc-row').forEach(function (r) {
+        var ok = (!q || r.dataset.search.indexOf(q) !== -1) && (!type || r.dataset.type === type);
+        r.hidden = !ok; if (ok) here++;
+      });
+      g.hidden = !here; shown += here;
+      if (q && here) g.open = true;
+    });
+    if (none) none.hidden = shown > 0;
+  }
   form.addEventListener('change', function (e) { if (e.target.name === 'rid') tally(); });
-  if (search) search.addEventListener('input', function () {
-    var q = search.value.trim().toLowerCase();
-    rows.forEach(function (r) { r.hidden = q && r.dataset.search.indexOf(q) === -1; });
+  form.addEventListener('click', function (e) {
+    var chip = e.target.closest('.rc-type');
+    if (chip) {
+      type = chip.dataset.type;
+      form.querySelectorAll('.rc-type').forEach(function (c) { c.setAttribute('aria-pressed', c === chip ? 'true' : 'false'); });
+      narrow(); return;
+    }
+    var all = e.target.closest('.rc-all');
+    if (all) {
+      e.preventDefault();                       // (it sits in the section heading: do not fold it)
+      var g = all.closest('.rc-building'), boxes = g.querySelectorAll('.rc-row:not([hidden]) input');
+      var every = Array.prototype.every.call(boxes, function (b) { return b.checked; });
+      boxes.forEach(function (b) { b.checked = !every; });
+      g.open = true; tally(); return;
+    }
+    if (e.target.closest('.rc-clear')) {
+      form.querySelectorAll('.rc-row input:checked').forEach(function (b) { b.checked = false; }); tally();
+    }
   });
+  if (search) search.addEventListener('input', narrow);
   search && search.addEventListener('keydown', function (e) { if (e.key === 'Enter') e.preventDefault(); });
+  tally();
   var s = form.elements['start_time'], e = form.elements['end_time'], d = form.elements['booking_date'];
   var allDay = document.getElementById('all-day');
-  if (allDay) allDay.addEventListener('click', function () { s.value = '00:00'; e.value = '24:00'; refresh(); });
+  // All day: from 00:00 (or, for today, from the next half hour) until 24:00. The time boxes
+  // are drawn by the pickers, so they are told about the change and redraw.
+  if (allDay) allDay.addEventListener('click', function () {
+    var now = new Date(), today = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-'
+      + String(now.getDate()).padStart(2, '0');
+    var from = '00:00';
+    if (d.value === today) {
+      var m = Math.ceil((now.getHours() * 60 + now.getMinutes()) / 30) * 30;
+      from = m >= 1440 ? '23:30' : String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+    }
+    s.value = from; e.value = '24:00';
+    s.dispatchEvent(new Event('change', { bubbles: true }));
+    e.dispatchEvent(new Event('change', { bubbles: true }));
+  });
   var rep = form.elements['repeat'], until = form.elements['until'];
   function showUntil() { until.closest('.field').style.visibility = rep.value ? 'visible' : 'hidden'; }
   rep.addEventListener('change', showUntil); showUntil();
@@ -2581,6 +2771,7 @@ MYCAL_JS = r"""
         // Ticking a filter redraws the card: keep the Filters panel open.
         var open = !!card.querySelector('.cal-filters[open]');
         card.outerHTML = html;
+        if (window.cbEnhance) window.cbEnhance(document.getElementById('mycal'));
         if (open) { var f = document.querySelector('#mycal .cal-filters'); if (f) f.open = true; }
         if (href) history.replaceState(null, '', href); remember();
       })

@@ -28,7 +28,8 @@ STATUS_LABELS = {"confirmed": "Confirmed", "completed": "Completed", "cancelled"
                  "blocked": "Unavailable"}
 # Admins do not book. They block a resource instead: it is out of use for
 # a reason (maintenance, an exam...) and nobody can book it then.
-BLOCK_REASONS = ("Maintenance", "Exam", "Timetabled teaching", "University event", "Other")
+BLOCK_REASONS = ("Maintenance", "Cleaning", "IT or AV work", "Health and safety", "Exam", "Timetabled teaching",
+                 "Staff training", "Open day", "University event", "Other")
 # How many requests one person may have waiting for approval at once.
 MAX_PENDING_REQUESTS = 3
 # The campus is open all day, every day. Change these two numbers to

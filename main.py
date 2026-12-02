@@ -2281,8 +2281,7 @@ def get(session, msg: str = "", kind: str = "error", resource_id: str = "", d: s
         Div(
             Field("booking_date", value=today, type="date", min=date.today().isoformat(), label="Date"),
             Field("start_time", value=start, type="time", step=1800, data_future_on="booking_date", label="From"),
-            Field("end_time", value=end, type="time", step=1800, data_after="start_time", label="Until",
-                  help_text="24:00 is midnight at the end of the day"),
+            Field("end_time", value=end, type="time", step=1800, data_after="start_time", label="Until"),
             _class_size_field(str(parse_int(people, default=""))) if staff else None,
             check,
             TextArea_("purpose"),
@@ -2475,8 +2474,7 @@ def get(bid: int, session, msg: str = "", kind: str = "error", back: str = "/boo
             Field("booking_date", value=b["booking_date"], type="date", min=date.today().isoformat(), label="Date"),
             Field("start_time", value=b["start_time"], type="time", step=1800, data_future_on="booking_date",
                   label="From"),
-            Field("end_time", value=b["end_time"], type="time", step=1800, data_after="start_time", label="Until",
-                  help_text="24:00 is midnight at the end of the day"),
+            Field("end_time", value=b["end_time"], type="time", step=1800, data_after="start_time", label="Until"),
             check,
             _class_size_field(str(b.get("attendees") or "")) if b.get("user_role") in ("staff", "admin") else None,
             TextArea_("purpose", value=b["purpose"] or ""),
@@ -3765,7 +3763,7 @@ def get(session, view: str = "important", q: str = "", person: str = "", frm: st
 # several rooms and repeat daily or weekly. If people have already booked
 # those times, the admin sees who first, and confirming cancels their
 # bookings with the reason, which they see on My bookings.
-MAX_BLOCK_DAYS = 60
+MAX_BLOCK_DAYS = 366     # a repeating block covers at most a year of days (long projects)
 MAX_BLOCK_ROOMS = 40
 
 
@@ -3779,20 +3777,26 @@ def _split_label(label):
     return (head, rest) if head in BLOCK_REASONS else ("Other", label or "")
 
 
+BLOCK_REPEATS = [("", "Just this day"), ("daily", "Every day"), ("weekdays", "Every weekday (Mon–Fri)"),
+                 ("weekly", "Every week"), ("fortnightly", "Every 2 weeks")]
+
+
 def _block_dates(first, repeat, until):
-    """The days a block covers: one, every day, or every week, up to `until`."""
+    """The days a block covers: one day, or repeating (every day, every
+    weekday, every week or every 2 weeks) up to `until`."""
     day = parse_date(first)
     if not day:
         return []
-    if repeat not in ("daily", "weekly"):
+    if repeat not in dict(BLOCK_REPEATS) or not repeat:
         return [day.isoformat()]
     last = parse_date(until)
     if not last or last < day:
         return [day.isoformat()]
-    step = 1 if repeat == "daily" else 7
+    step = {"daily": 1, "weekdays": 1, "weekly": 7, "fortnightly": 14}[repeat]
     out = []
     while day <= last and len(out) < MAX_BLOCK_DAYS:
-        out.append(day.isoformat())
+        if repeat != "weekdays" or day.weekday() < 5:
+            out.append(day.isoformat())
         day += timedelta(days=step)
     return out
 
@@ -3863,32 +3867,62 @@ def get(session, msg: str = "", kind: str = "info"):
                 actions=[A(*_plus("Block a resource"), href="/blocks/new", cls="btn btn-primary")])
 
 
+ROOM_TYPE_CHIPS = [("Study Room", "Study rooms"), ("Group-Work Space", "Group spaces"),
+                   ("Computer Lab", "Computer labs"), ("Classroom", "Classrooms"), ("Lecture Hall", "Lecture halls"),
+                   ("Specialist Equipment", "Equipment"), ("Academic Support Session", "Support sessions")]
+
+
 def _room_checklist(resources, chosen, taken, blocked):
-    """Tick one room or several. Each shows whether it is free at the chosen
-    time; booked rooms can still be blocked (their bookings are cancelled)."""
+    """Tick one room or several. Rooms are grouped by building in folding
+    sections (with Select all), type chips and a search narrow the list,
+    and the rooms chosen so far show as chips at the top. Each room shows
+    whether it is free at the chosen time; booked rooms can still be
+    blocked (their bookings are cancelled)."""
     def state(rid):
         if rid in blocked:
             return Span("Already blocked", cls="badge completed", title=blocked[rid])
         if rid in taken:
             return Span("Booked: blocking cancels it", cls="badge pending")
         return Span("Free", cls="badge confirmed")
-    rows = [Label(Input(type="checkbox", name="rid", value=str(r["resource_id"]),
-                        checked=str(r["resource_id"]) in chosen),
-                  Span(r["icon"], cls="rp-icon", aria_hidden="true"),
-                  Span(Span(r["resource_name"], cls="rc-name"),
-                       Span(f'{r["building"]} {r["room_code"]} · {r["resource_type"]}', cls="rc-meta")),
-                  Span(state(r["resource_id"]), cls="rc-state", data_rid=str(r["resource_id"])),
-                  _info_button(r, label="Info"),
-                  cls="rc-row", data_search=f'{r["resource_name"]} {r["building"]} {r["room_code"]} '
-                                            f'{r["resource_type"]}'.lower())
-            # Rooms already chosen first, so a room picked elsewhere is in view.
-            for r in sorted(resources, key=lambda r: (str(r["resource_id"]) not in chosen, r["building"] or "",
-                                                      r["resource_name"]))]
+
+    def row(r):
+        rid, name = str(r["resource_id"]), r["resource_name"]
+        code = r["room_code"] if r["room_code"] and r["room_code"] not in name else ""
+        return Label(Input(type="checkbox", name="rid", value=rid, checked=rid in chosen, data_name=name),
+                     Span(Span(name, cls="rc-name"),
+                          Span(" · ".join(x for x in (code, r["resource_type"]) if x), cls="rc-meta"), cls="rc-text"),
+                     Span(state(r["resource_id"]), cls="rc-state", data_rid=rid),
+                     _info_button(r, label="Room info", cls="rc-info"),
+                     cls="rc-row", data_type=r["resource_type"],
+                     data_search=f'{name} {r["building"]} {r["room_code"]} {r["resource_type"]}'.lower())
+
+    by_building = {}
+    for r in sorted(resources, key=lambda r: (r["building"] or "Other", r["resource_name"])):
+        by_building.setdefault(r["building"] or "Other", []).append(r)
+    groups = []
+    for building, rooms in by_building.items():
+        picked = sum(1 for r in rooms if str(r["resource_id"]) in chosen)
+        groups.append(Details(
+            Summary(Span(building, cls="rc-bname"),
+                    Span(f'{len(rooms)} room{"s" if len(rooms) != 1 else ""}', cls="rc-bcount"),
+                    Span(f"{picked} chosen" if picked else "", cls="rc-bpicked"),
+                    Span(cls="spacer"),
+                    Button("Select all", type="button", cls="rc-all"), cls="rc-bhead"),
+            Div(*[row(r) for r in rooms], cls="rc-rows"),
+            cls="rc-building", open=bool(picked)))
+    types_here = {r["resource_type"] for r in resources}
+    chips = [Button("All types", type="button", cls="chip rc-type", data_type="", aria_pressed="true")]
+    chips += [Button(label, type="button", cls="chip rc-type", data_type=t, aria_pressed="false")
+              for t, label in ROOM_TYPE_CHIPS if t in types_here]
     return Div(
         Div(Label("Rooms", _for="rc-search"), Span(f"{len(chosen)} chosen", cls="rc-count muted"), cls="rc-head"),
         Input(type="search", id="rc-search", cls="rp-input", placeholder="Search rooms, buildings or types…",
               aria_label="Search rooms"),
-        Div(*rows, cls="rc-list"),
+        Div(*chips, cls="rc-types", role="group", aria_label="Room type"),
+        Div(Span("Chosen:", cls="muted"), Span(cls="rc-picks"),
+            Button("Clear", type="button", cls="rc-clear"), cls="rc-chosen", hidden=not chosen),
+        Div(*groups, cls="rc-list"),
+        P("No rooms match. Try another type or search.", cls="muted rc-none", hidden=True),
         cls="rc field", style="grid-column:1/-1")
 
 
@@ -3926,16 +3960,16 @@ def _block_form(session, v, msg="", kind="error", review=None):
             Field("start_time", value=v["start"], type="time", step=1800, min="00:00", max="23:30",
                   data_future_on="booking_date", label="From"),
             Field("end_time", value=v["end"], type="time", step=1800, min="00:30", max="24:00",
-                  data_after="start_time", label="Until", help_text="24:00 is midnight at the end of the day"),
-            Div(Label("Quick", _for="all-day"),
+                  data_after="start_time", label="Until"),
+            # (no label of its own: it lines up with the time boxes beside it)
+            Div(Label("\u00a0", cls="rc-spacer", aria_hidden="true"),
                 Button("All day", type="button", id="all-day", cls="btn btn-ghost", data_allday="1"), cls="field"),
-            SelectField("repeat", [("", "Just this day"), ("daily", "Every day"), ("weekly", "Every week")],
-                        value=v["repeat"], label="Repeat"),
-            Field("until", value=v["until"], type="date", min=date.today().isoformat(), label="Repeat until",
-                  help_text=f"Up to {MAX_BLOCK_DAYS} days"),
             SelectField("reason", list(BLOCK_REASONS), value=v["reason"], label="Reason"),
             Field("details", value=v["details"], label="Details", placeholder="e.g. projector repair, MSc exam",
                   help_text="Needed when the reason is Other. Everyone sees it."),
+            SelectField("repeat", BLOCK_REPEATS,
+                        value=v["repeat"], label="Repeat"),
+            Field("until", value=v["until"], type="date", min=date.today().isoformat(), label="Repeat until"),
             _room_checklist(resources, set(v["rids"]), taken, blocked),
             cls="form-grid block-grid",
         ),
@@ -3945,7 +3979,7 @@ def _block_form(session, v, msg="", kind="error", review=None):
     )
     return Page("Block a resource", *([Alert(msg, kind)] if msg else []),
                 Card("Take rooms out of use", form,
-                     hint="Nobody can book them then. Blocks are not counted as bookings in the reports."),
+                     hint="Nobody can book them during the block. Blocks are not counted as bookings in the reports."),
                 subtitle="For maintenance, exams, timetabled teaching or university events.",
                 active="/blocks", user=current_user(session))
 
@@ -3985,7 +4019,7 @@ async def post(req, session):
          "start": (f.get("start_time") or f.get("start") or "").strip(),
          "end": (f.get("end_time") or f.get("end") or "").strip(),
          "reason": f.get("reason", ""), "details": (f.get("details") or "").strip()[:120],
-         "repeat": f.get("repeat", "") if f.get("repeat") in ("daily", "weekly") else "",
+         "repeat": f.get("repeat", "") if f.get("repeat") in dict(BLOCK_REPEATS) else "",
          "until": f.get("until", ""),
          "rids": list(dict.fromkeys(str(parse_int(x)) for x in f.getlist("rid") if parse_int(x)))}
     label = _block_label(v["reason"], v["details"])
@@ -4041,10 +4075,10 @@ async def post(req, session):
     what = (f'{rooms[0]["resource_name"]}' if len(rooms) == 1 else f"{len(rooms)} rooms")
     when = (_pretty_date(days[0]) if len(days) == 1 else
             f'{len(days)} days, {_pretty_date(days[0], "%d %b")} to {_pretty_date(days[-1], "%d %b")}')
-    text = (f"{what} blocked {v['start']}–{end}, {when} ({label}). Nobody can book it then."
+    text = (f"{what} blocked {v['start']}–{end}, {when} ({label}). Nobody can book it at that time."
             + (f" {len(affected)} booking{'s' if len(affected) != 1 else ''} cancelled; "
                "the people affected can see why." if affected else "")
-            + (f" Not blocked, booked a moment ago: {', '.join(failed[:4])}." if failed else ""))
+            + (f" Couldn't block these (booked a moment ago): {', '.join(failed[:4])}." if failed else ""))
     return go("/blocks", text, "warn" if failed else "ok")
 
 
@@ -4062,8 +4096,7 @@ def get(bid: int, session, msg: str = "", kind: str = "error"):
     form = Form(
         Div(Field("booking_date", value=b["booking_date"], type="date", min=date.today().isoformat(), label="Date"),
             Field("start_time", value=b["start_time"], type="time", step=1800, label="From"),
-            Field("end_time", value=_end_of(b), type="time", step=1800, label="Until",
-                  help_text="24:00 is midnight at the end of the day"),
+            Field("end_time", value=_end_of(b), type="time", step=1800, label="Until"),
             SelectField("reason", list(BLOCK_REASONS), value=reason, label="Reason"),
             Field("details", value=details, label="Details", placeholder="e.g. projector repair, MSc exam"),
             cls="form-grid"),

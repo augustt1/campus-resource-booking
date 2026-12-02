@@ -1168,7 +1168,8 @@ def _soon(**changes):
 def test_early_check_in_to_a_free_room_moves_the_start(client, sign_in_as, monkeypatch, activity):
     sign_in_as(STUDENT)
     saved = Recorder(True)
-    monkeypatch.setattr(main, "get_booking", lambda bid: _soon())
+    soon = _soon()                       # built here, so near midnight the test skips (not inside the app)
+    monkeypatch.setattr(main, "get_booking", lambda bid: soon)
     monkeypatch.setattr(main, "has_clash", lambda *a, **kw: False)          # nobody has the room before
     monkeypatch.setattr(main, "check_in", saved)
     r = client.post("/bookings/7/checkin", data={"code": room_code_now()})
@@ -1181,7 +1182,8 @@ def test_early_check_in_to_a_free_room_moves_the_start(client, sign_in_as, monke
 def test_no_early_check_in_while_the_room_is_in_use(client, sign_in_as, monkeypatch):
     sign_in_as(STUDENT)
     saved = Recorder(True)
-    monkeypatch.setattr(main, "get_booking", lambda bid: _soon())
+    soon = _soon()                       # built here, so near midnight the test skips (not inside the app)
+    monkeypatch.setattr(main, "get_booking", lambda bid: soon)
     monkeypatch.setattr(main, "has_clash", lambda *a, **kw: True)           # someone is still in there
     monkeypatch.setattr(main, "check_in", saved)
     assert "still using the room" in where(client.post("/bookings/7/checkin", data={"code": room_code_now()}))
@@ -2497,3 +2499,39 @@ def test_requests_page_new_wording(client, sign_in_as, monkeypatch):
     assert "One request can need approval for both reasons" not in page and "Second resource" not in page
     assert "Robotics Lab 1 · Mon 30 Nov 10:00–11:00 (for Xin Dimitrov) · Not decided in time" in page
     assert ">Automatic<" in page and ">System<" not in page
+
+
+# ---- Block a resource: rooms grouped by building ----
+
+def test_block_form_groups_rooms_by_building(client, sign_in_as, monkeypatch):
+    sign_in_as(ADMIN)
+    rooms = [{"resource_id": 1, "resource_name": "Silent Pod 1", "building": "Library", "room_code": "LIB-G04",
+              "resource_type": "Study Room", "capacity": 1, "icon": "", "notes": "", "is_active": True},
+             {"resource_id": 2, "resource_name": "Business School WBS0.004", "building": "Business School",
+              "room_code": "WBS0.004", "resource_type": "Classroom", "capacity": 30, "icon": "", "notes": "",
+              "is_active": True}]
+    monkeypatch.setattr(main, "list_resources", lambda **kw: rooms)
+    monkeypatch.setattr(main, "_booked_for", lambda *a: set())
+    monkeypatch.setattr(main, "_blocked_for", lambda *a: {})
+    page = client.get("/blocks/new?rid=1").text
+    assert page.count('class="rc-building"') == 2 and ">Library<" in page and ">Business School<" in page
+    assert "Select all" in page and ">Study rooms<" in page and ">Classrooms<" in page
+    assert ">Room info<" in page and ">Info<" not in page and "Quick" not in page
+    assert ">LIB-G04 · Study Room<" in page and ">Classroom<" in page          # the code is not repeated
+    assert "1 chosen" in page and "Nobody can book them during the block" in page
+    assert page.index('name="reason"') < page.index('name="repeat"')            # no gap before Reason
+
+
+def test_block_repeats_weekdays_and_every_two_weeks():
+    # Mon 7 Dec 2026 to Sun 20 Dec 2026
+    weekdays = main._block_dates("2026-12-07", "weekdays", "2026-12-20")
+    assert len(weekdays) == 10 and "2026-12-12" not in weekdays and "2026-12-13" not in weekdays
+    assert main._block_dates("2026-12-07", "fortnightly", "2026-12-31") == ["2026-12-07", "2026-12-21"]
+    assert main._block_dates("2026-12-07", "nonsense", "2026-12-31") == ["2026-12-07"]
+    assert "Cleaning" in main.BLOCK_REASONS and "Staff training" in main.BLOCK_REASONS
+
+
+def test_a_block_can_repeat_for_half_a_year():
+    days = main._block_dates("2027-01-04", "weekly", "2027-07-05")        # every week for six months
+    assert len(days) == 27 and days[-1] == "2027-07-05"
+    assert len(main._block_dates("2027-01-04", "daily", "2027-06-30")) == 178
