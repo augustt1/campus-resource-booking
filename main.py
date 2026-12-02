@@ -66,12 +66,24 @@ logger = logging.getLogger(__name__)
 PUBLIC_PATHS = [r"/signin", r"/help", r"/favicon\.ico"]
 
 
+IDLE_MINUTES = 5          # signed out after this long without using the app (shared library PCs)
+ui.IDLE_SECONDS = IDLE_MINUTES * 60
+
+
 def require_sign_in(req, sess):
     """Runs before every page: visitors who are not signed in are sent
-    to the sign-in page, and brought back afterwards."""
-    if not sess.get("user"):
-        nxt = quote_plus(req.url.path)
+    to the sign-in page, and brought back afterwards. Anyone who has not
+    used the app for IDLE_MINUTES is signed out first."""
+    nxt = quote_plus(req.url.path)
+    user, now = sess.get("user"), time.time()
+    if user and now - sess.get("seen", now) > IDLE_MINUTES * 60:
+        sess.clear()
+        return RedirectResponse(f"/signin?next={nxt}&kind=info&msg="
+                                + quote_plus(f"You were signed out after {IDLE_MINUTES} minutes of inactivity."),
+                                status_code=303)
+    if not user:
         return RedirectResponse(f"/signin?next={nxt}", status_code=303)
+    sess["seen"] = now
 
 
 def error_page(req, exc):
@@ -159,6 +171,13 @@ app, rt = fast_app(
     max_age=SESSION_HOURS * 3600,
     exception_handlers={Exception: error_page},
 )
+
+
+@rt("/alive")
+def post(session):
+    """Moving the mouse or typing on a page counts as activity: the page
+    calls this at most once a minute (the check before every page records it)."""
+    return Response(status_code=204)
 
 
 # ---------------- helpers ----------------
@@ -256,12 +275,13 @@ def get(session, msg: str = "", kind: str = "error", next: str = "/"):
             Alert(msg, kind) if msg else None,
             Card("Sign in", form),
             Details(Summary("Forgot your password?"),
-                    P("Accounts are issued by the university, so passwords are reset by Learning Resources: "
-                      "ask at the Library help desk with your university ID. Nobody will ever email you a link "
-                      "asking for your password. ", A("More about signing in", href="/help#signing-in"),
-                      cls="muted"), cls="auth-forgot"),
-            P(f"You stay signed in for {SESSION_HOURS} hours. ",
-              A("How it works and your privacy", href="/help"), cls="auth-note"),
+                    Div(P("Accounts are issued by the university, so passwords are reset by Learning Resources: "
+                          "ask at the Library help desk with your university ID. Nobody will ever email you a link "
+                          "asking for your password.", cls="muted"),
+                        A("More about signing in →", href="/help#signing-in", cls="af-more"), cls="af-box"),
+                    cls="auth-forgot"),
+            P(f"You're signed out after {IDLE_MINUTES} minutes of inactivity.",
+              Br(), A("How it works and your privacy", href="/help"), cls="auth-note"),
             cls="auth-wrap",
         ),
         active="/signin", bare=True,
@@ -303,6 +323,7 @@ def post(session, email: str = "", password: str = "", next: str = "/"):
         "role": profile["role"],
         "department": profile["department"],
     }
+    session["seen"] = time.time()
     log_activity(profile["user_id"], "signin.ok", f'Signed in as {profile["role"]}')
     return go(_safe_next(next))
 
@@ -4914,7 +4935,8 @@ def get(session):
                    Li("If you already have something at that time, you can claim it as a request instead."),
                    Li(f"You can wait for up to {MAX_WAITS} slots at once."), cls="help-list")),
         section("signing-in", "Signing in",
-                Ul(Li(f"You are signed out after {SESSION_HOURS} hours, so a shared computer is not left signed in."),
+                Ul(Li(f"You are signed out after {IDLE_MINUTES} minutes of inactivity, so a shared computer is not "
+                      "left signed in."),
                    Li(f"After {SIGNIN_TRIES} wrong passwords for an email, sign-in pauses for "
                       f"{SIGNIN_WINDOW // 60} minutes."),
                    Li("Forgot your password? Accounts are issued by the university, so Learning Resources resets "

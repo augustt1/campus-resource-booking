@@ -7,6 +7,7 @@ from fasthtml.common import *
 
 # Admins search rooms to block them, not to book them: their menu says so.
 ADMIN_LABELS = {"/book": "Find a room", "/bookings": "All bookings"}
+IDLE_SECONDS = 300   # how long a page waits without use before going back to sign-in (main sets it)
 
 # The menu bar. A tuple (path, label, who) is a link; (label, who, [links])
 # is a drop-down. who: "all", "admin" or "member" (everyone except admins,
@@ -443,8 +444,14 @@ background:transparent;color:var(--dark);font:500 14px/1.3 inherit;font-family:i
 .auth-wrap{max-width:420px;margin:24px auto 0;}
 .auth-wrap .btn-primary{width:100%;height:46px;margin-top:18px;font-size:15px;}
 .auth-wrap .form-grid{grid-template-columns:1fr;}
-.auth-note{margin-top:14px;font-size:13px;color:var(--muted);text-align:center;}
-.auth-note a,.auth-forgot summary{text-decoration:underline;font-weight:600;color:var(--dark);cursor:pointer;}
+.auth-note{margin-top:14px;font-size:13px;color:var(--muted);text-align:center;line-height:1.9;}
+.auth-note a,.auth-forgot summary{text-decoration:none;font-weight:600;color:var(--dark);cursor:pointer;}
+.auth-note a:hover,.auth-forgot summary:hover,.auth-forgot p a:hover{text-decoration:underline;text-underline-offset:3px;}
+.auth-forgot .af-box{margin-top:10px;padding:14px 16px;border-radius:14px;background:rgba(255,255,255,.55);
+text-align:left;}
+.auth-forgot .af-box p{margin:0;}
+.auth-forgot .af-more{display:inline-block;margin-top:8px;font-weight:600;color:var(--dark);text-decoration:none;}
+.auth-forgot .af-more:hover{text-decoration:underline;text-underline-offset:3px;}
 .auth-hero{text-align:center;margin:8px 0 22px;}
 .auth-hero h1{margin:12px 0 4px;font-size:40px;letter-spacing:-1.5px;}
 .brand-shapes.big i{width:22px!important;height:22px!important;}
@@ -2104,6 +2111,33 @@ def HBarChart(rows, unit=""):
 CAL_ROW = 30          # pixels per hour: compact, so a working day fits on one screen
 ALL_DAY_MINUTES = 12 * 60   # a booking or block this long goes in the all-day strip
 
+IDLE_JS = r"""
+// Signed out after a few minutes of inactivity (see IDLE_MINUTES on the server).
+// Using the page tells the server at most once a minute; when the time runs
+// out, the page reloads and the server shows the sign-in page. Anything loaded
+// in the background that lands on the sign-in page takes the whole page there.
+(function () {
+  var idle = (window.CB_IDLE || 300) * 1000, last = Date.now(), told = Date.now(), timer;
+  function arm() { clearTimeout(timer); timer = setTimeout(function () { location.reload(); }, idle + 3000); }
+  function used() {
+    last = Date.now(); arm();
+    if (last - told > 60000) { told = last; fetch('/alive', { method: 'POST' }); }
+  }
+  ['mousemove', 'keydown', 'click', 'scroll', 'touchstart'].forEach(function (e) {
+    addEventListener(e, used, { passive: true });
+  });
+  arm();
+  var real = window.fetch;
+  window.fetch = function () {
+    return real.apply(this, arguments).then(function (r) {
+      if (r.redirected && new URL(r.url).pathname === '/signin') { location.href = r.url; }
+      return r;
+    });
+  };
+})();
+"""
+
+
 CALENDAR_JS = r"""
 // Week view: busy days show their first few bookings. "+N more", "+N
 // earlier" and "Expand calendar" all open the whole week (opening one day
@@ -2602,6 +2636,7 @@ def Page(title, *content, subtitle=None, active="/", actions=None, user=None, he
             Script(MENU_JS),
             Script(RESOURCE_JS),
             Script(BUSIEST_JS),
+            Script(f"window.CB_IDLE={IDLE_SECONDS};" + IDLE_JS) if user else None,
             Script(CALENDAR_JS),
             Script(INFO_JS),
             Script(BOOK_JS),
@@ -2611,7 +2646,8 @@ def Page(title, *content, subtitle=None, active="/", actions=None, user=None, he
             Script(MYCAL_JS),
         ),
         Body(
-            Header(
+            # The sign-in page has its own big logo and title, so no top bar there.
+            None if active == "/signin" else Header(
                 Div(
                     A(Span(I(), I(), I(), cls="brand-shapes", aria_hidden="true"), "Campus Booking",
                       href="/", cls="brand"),

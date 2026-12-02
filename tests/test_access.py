@@ -7,6 +7,7 @@ from datetime import date, timedelta
 from urllib.parse import unquote_plus
 
 import pytest
+import types
 from starlette.testclient import TestClient
 
 import main
@@ -2053,10 +2054,10 @@ def test_admin_can_remove_a_place_with_a_reason(client, sign_in_as, monkeypatch,
 
 # ---------------- Help and privacy: kept in step with the app ----------------
 def test_help_numbers_come_from_the_settings(client, monkeypatch):
-    monkeypatch.setattr(main, "SESSION_HOURS", 6)
+    monkeypatch.setattr(main, "IDLE_MINUTES", 7)
     monkeypatch.setattr(main, "KEEP_SIGNINS_DAYS", 45)
     page = client.get("/help").text
-    assert "signed out after 6 hours" in page and "45 days" in page
+    assert "signed out after 7 minutes of inactivity" in page and "45 days" in page
     assert "1 hours" not in page and "up to 12 weeks ahead" in page              # lecture halls and classrooms
     assert "never who booked it" in page and "Download my data" in page
     for anchor in ("booking", "approval", "checking-in", "changes", "waitlist", "signing-in", "privacy"):
@@ -2441,3 +2442,41 @@ def test_hover_text_matches_the_panel_for_an_ended_booking():
     assert main._status_word(ended) == "Ended · no check-in"
     assert main._status_word({**ended, "checked_in": "10:01"}) == "Ended"
     assert main._status_word({**ended, "status": "blocked"}) == "Out of use"
+
+
+
+# ---- Signed out after 5 minutes of inactivity ----
+
+def _clock(monkeypatch, start=1_000_000.0):
+    import time as _t
+    now = [start]
+    monkeypatch.setattr(main, "time", types.SimpleNamespace(time=lambda: now[0], sleep=_t.sleep))
+    return now
+
+
+def test_idle_for_five_minutes_signs_you_out(client, sign_in_as, dash, monkeypatch):
+    now = _clock(monkeypatch)
+    sign_in_as(STUDENT)
+    assert client.get("/").status_code == 200
+    now[0] += 4 * 60                                       # 4 minutes later: still signed in
+    assert client.get("/").status_code == 200
+    now[0] += 4 * 60                                       # each visit restarts the clock
+    assert client.get("/").status_code == 200
+    now[0] += 5 * 60 + 1                                   # then just over 5 minutes idle
+    r = client.get("/")
+    assert r.status_code == 303 and "/signin" in r.headers["location"] and "inactivity" in r.headers["location"]
+    assert client.get("/").headers["location"].startswith("/signin")     # really signed out
+
+
+def test_using_the_page_keeps_you_signed_in(client, sign_in_as, dash, monkeypatch):
+    now = _clock(monkeypatch)
+    sign_in_as(STUDENT)
+    now[0] += 4 * 60
+    assert client.post("/alive").status_code == 204        # the page says it is being used
+    now[0] += 4 * 60
+    assert client.get("/").status_code == 200
+
+
+def test_sign_in_page_and_help_say_the_same_time(client):
+    assert "signed out after 5 minutes of inactivity" in client.get("/signin").text
+    assert "signed out after 5 minutes of inactivity" in client.get("/help").text
