@@ -11,6 +11,7 @@ import types
 from starlette.testclient import TestClient
 
 import main
+import ui
 
 STUDENT = {"user_id": "student-1", "university_id": "U1", "first_name": "Alex", "last_name": "Chen",
            "role": "student", "department": "Computer Science", "course": "MSc"}
@@ -2586,3 +2587,55 @@ def test_blocked_times_has_a_grey_count_in_the_menu(monkeypatch):
     assert main._nav_info({"role": "student"}) == {}
     html = main.to_xml(main.ui.NavBar({**ADMIN, "email": "a@b.c"}, "/"))
     assert 'class="nav-count info"' in html
+
+
+# ---------------- Waitlist (admin): grouped by slot ----------------
+def _wait(wid, pos, name, rid=3, status="waiting", purpose="Group project meeting"):
+    return {"wait_id": wid, "resource_id": rid, "resource_name": f"Room {rid}", "building": "Library",
+            "room_code": f"LIB{rid}", "booking_date": TOMORROW, "start_time": "10:00", "end_time": "12:00",
+            "position": pos, "user_name": name, "purpose": purpose, "status": status, "offer_until": "14:20"}
+
+
+@pytest.fixture
+def admin_waitlist(sign_in_as, monkeypatch):
+    sign_in_as(ADMIN)
+    waits = [_wait(1, 1, "Ola Ade", status="offered"), _wait(2, 2, "Ben Ray", purpose=""), _wait(3, 1, "Cy Dee", rid=4)]
+    monkeypatch.setattr(main, "all_waiting", lambda: waits)
+    monkeypatch.setattr(main, "waitlist_demand", lambda **kw: [
+        {"label": "Room 3", "value": 2, "claimed": 0}, {"label": "Room 4", "value": 2, "claimed": 1},
+        {"label": "Room 5", "value": 1, "claimed": 0}])
+    return waits
+
+
+def test_admin_waitlist_groups_people_under_each_slot(client, admin_waitlist):
+    page = client.get("/waitlist").text
+    assert page.count('class="wl-slot"') == 2
+    assert "2 in queue" in page and "1 in queue" in page
+    assert page.index("Ola Ade") < page.index("Ben Ray") < page.index("Cy Dee")
+    assert page.count("Remove…") == 3
+
+
+def test_admin_waitlist_shows_the_numbers(client, admin_waitlist):
+    page = client.get("/waitlist").text
+    for label in ("People waiting", "Slots", "Offered now", "Got a slot"):
+        assert label in page
+    assert "with someone queuing" in page and f"{main.OFFER_MINUTES} minutes to claim" in page
+
+
+def test_admin_waitlist_badges_only_offers(client, admin_waitlist):
+    page = client.get("/waitlist").text
+    assert "Offered until 14:20" in page
+    assert ">Waiting<" not in page
+
+
+def test_admin_waitlist_chart_words(client, admin_waitlist):
+    page = client.get("/waitlist").text
+    assert "No one got a slot" in page and "1 got a slot" in page and "got it" not in page
+    assert "How many people queued for each room, and how many got a slot" in page
+
+
+def test_tied_top_bars_are_all_picked_out():
+    html = str(ui.HBarChart([("A", 2), ("B", 2), ("C", 1)]))
+    assert html.count("hbar-row top") == 2
+    assert "hbar-row top" not in str(ui.HBarChart([("A", 2), ("B", 2)]))   # all tied: none stand out
+    assert str(ui.HBarChart([("A", 1)])).count("hbar-row top") == 1

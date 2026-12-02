@@ -402,6 +402,7 @@ a.col.link:hover .col-label{color:var(--dark);font-weight:600;}
 .back-link{display:inline-flex;align-items:center;gap:6px;margin-bottom:14px;font-size:14px;font-weight:600;color:var(--muted);}
 .back-link:hover{color:var(--primary);}
 .stats-row+.stats-row{margin-top:14px;}
+.stats-row+.card{margin-top:22px;}   /* stats above a card: same gap as between cards */
 .hbar-track{height:14px;border-radius:0 4px 4px 0;background:#f3f3f6;}
 .hbar-fill{height:100%;min-width:2px;border-radius:0 4px 4px 0;background:var(--primary);}
 .hbar-value{font-size:14px;font-weight:700;font-variant-numeric:tabular-nums;text-align:right;}
@@ -993,6 +994,20 @@ border-radius:0 10px 10px 0;font-size:14px;}
 .rq-decline-wrap[open]>summary{background:#161616;color:#fff;}
 .rq-decline{display:grid;gap:8px;margin-top:10px;padding:12px;border-radius:14px;background:#fff;min-width:320px;}
 .rq-picks{display:grid;gap:4px;font-size:13px;}
+/* Waitlist (admin): one block per slot, its queue in order underneath. */
+.wl-slots{display:grid;gap:10px;}
+.wl-slot{border-radius:16px;background:#fff;box-shadow:0 0 0 1px rgba(0,0,0,.05);padding:12px 14px;display:grid;gap:2px;}
+.wl-slot-head{display:flex;justify-content:space-between;align-items:baseline;gap:16px;padding-bottom:8px;
+border-bottom:1px solid var(--line,var(--border));}
+.wl-room{font-size:15px;font-weight:800;}
+.wl-when{font-size:13px;color:var(--muted);}
+.wl-count{font-size:13px;font-weight:600;color:var(--muted);white-space:nowrap;}
+.wl-person{display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:12px;align-items:center;padding:8px 0 0 6px;}
+.wl-person:has(.rq-decline-wrap[open]){grid-template-columns:28px minmax(0,1fr) 330px;align-items:start;}
+.wl-person .rq-decline-wrap{justify-self:end;text-align:right;}
+.wl-person .rq-decline{text-align:left;box-shadow:0 0 0 1px var(--line,var(--border));}
+.wl-pos{font-size:14px;font-weight:800;color:var(--muted);text-align:center;}
+.wl-name{font-size:14px;font-weight:700;display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
 .rq-pick{display:flex;gap:6px;align-items:center;cursor:pointer;}
 .rq-note{height:38px;border-radius:10px;border:1px solid var(--border);padding:0 10px;font:inherit;font-size:13px;}
 tr.row-link{cursor:pointer;}
@@ -1259,7 +1274,7 @@ T .chart-note .key{background:#a9b8e3;}
 T .col-tip{background:var(--ink);}
 T .hbar-track{background:#ece6da;border-radius:0 8px 8px 0;height:16px;}
 T .hbar-fill{background:var(--blue);border-radius:0 8px 8px 0;}
-T .hbars>.hbar-row:first-child .hbar-fill,T .hbars>a:first-child .hbar-fill{background:var(--red);}
+T .hbars>.hbar-row.top .hbar-fill{background:var(--red);}
 T a.hbar-row:hover .hbar-label{color:var(--blue);}
 T .slot{background:var(--red-t);color:#97180f;border-radius:999px;padding:4px 10px;}
 T .slot.free{background:var(--blue-t);color:#14317a;}
@@ -2259,6 +2274,9 @@ def HBarChart(rows, unit=""):
     if not rows:
         return Div("Nothing to show for this period yet.", cls="chart-empty")
     peak = max(float(r[1]) for r in rows) or 1.0
+    # The biggest bar is picked out; ties share it, but if every bar ties none stand out.
+    tops = sum(1 for r in rows if float(r[1]) == peak)
+    mark = tops < len(rows) or len(rows) == 1
     out = []
     for r in rows:
         label, value, note = r[0], float(r[1]), (r[2] if len(r) > 2 else "")
@@ -2269,8 +2287,9 @@ def HBarChart(rows, unit=""):
             Div(f"{value:g}{unit}", Small(note) if note else None, cls="hbar-value"),
         ]
         # A linked row is one <a> whose three cells still sit in the shared grid.
-        out.append(A(*cells, cls="hbar-row", href=href, title=f"Open the full breakdown for {label}")
-                   if href else Div(*cells, cls="hbar-row"))
+        cls = "hbar-row top" if mark and value == peak else "hbar-row"
+        out.append(A(*cells, cls=cls, href=href, title=f"Open the full breakdown for {label}")
+                   if href else Div(*cells, cls=cls))
     return Div(*out, cls="hbars")
 
 

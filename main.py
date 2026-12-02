@@ -3257,6 +3257,11 @@ def _page_top(user, active):
 ui.PAGE_TOP = _page_top
 
 
+def _got_slot(n):
+    """The small line under a waitlist bar: how many of those queuing got the slot."""
+    return "No one got a slot" if not n else f'{n} got a slot'
+
+
 WAIT_OUTCOMES = {"claimed": ("You got it", "confirmed"), "expired": ("Expired: it never freed up", "completed"),
                  "left": ("You left the queue", "completed")}
 
@@ -3275,24 +3280,46 @@ def get(session, msg: str = "", kind: str = "ok"):
                                 Button("Remove from the queue", cls="btn btn-danger btn-sm"),
                                 method="post", action=f'/waitlist/{w["wait_id"]}/remove', cls="rq-decline"),
                            cls="rq-decline-wrap")
-        rows = [Tr(Cell(w["resource_name"], f'{w["building"]} {w["room_code"]}'),
-                   Cell(_day_label(w["booking_date"]), f'{w["start_time"]}–{w["end_time"]}'),
-                   Td(f'#{w["position"]}'), Cell(w["user_name"], w["purpose"] or ""),
-                   Td(Span(f'Offered until {w["offer_until"]}' if w["status"] == "offered" else "Waiting",
-                           cls="badge pending" if w["status"] == "offered" else "badge completed")),
-                   Td(remove(w)))
-                for w in all_waiting()]
-        demand = waitlist_demand()
+        waits = all_waiting()
+        slots = {}      # one block per slot, its people in queue order
+        for w in waits:
+            slots.setdefault((w["resource_id"], str(w["booking_date"]), w["start_time"], w["end_time"]), []).append(w)
+
+        def person(w):
+            offered = w["status"] == "offered"
+            return Div(Span(str(w["position"]), cls="wl-pos"),
+                       Div(Div(w["user_name"],
+                               Span(f'Offered until {w["offer_until"]}', cls="badge pending") if offered else None,
+                               cls="wl-name"),
+                           Div(w["purpose"], cls="cell-sub") if w["purpose"] else None),
+                       remove(w), cls="wl-person")
+
+        def slot(people):
+            people = sorted(people, key=lambda w: w["position"])
+            w = people[0]
+            n = len(people)
+            return Div(Div(Div(Span(w["resource_name"], cls="wl-room"),
+                               Span(f' · {w["building"]} {w["room_code"]} · {_day_label(w["booking_date"])} '
+                                    f'{w["start_time"]}–{w["end_time"]}', cls="wl-when")),
+                           Span(f'{n} in queue', cls="wl-count"), cls="wl-slot-head"),
+                       *[person(x) for x in people], cls="wl-slot")
+        demand = waitlist_demand(limit=1000)
+        offered = sum(1 for w in waits if w["status"] == "offered")
         blocks += [
-            Card("Everyone waiting", DataTable(["Resource", "Slot", "Place", "Who", "Status", ""], rows,
-                                               empty_msg="Nobody is waiting for anything right now."), flush=True),
+            StatsRow(Stat("People waiting", len(waits), note="across every queue"),
+                     Stat("Slots", len(slots), note="with someone queuing"),
+                     Stat("Offered now", offered, note=f"{OFFER_MINUTES} minutes to claim"),
+                     Stat("Got a slot", sum(d["claimed"] for d in demand), note="from the queue, last 30 days")),
+            Card("Everyone waiting",
+                 Div(*[slot(v) for v in slots.values()], cls="wl-slots") if slots
+                 else P("Nobody is waiting for anything right now.", cls="muted")),
             Card("Most wanted, last 30 days",
-                 HBarChart([(d["label"], d["value"], f'{d["claimed"]} got it') for d in demand]) if demand
-                 else P("No waitlist activity yet.", cls="muted"),
+                 HBarChart([(d["label"], d["value"], _got_slot(d["claimed"])) for d in demand[:10]])
+                 if demand else P("No waitlist activity yet.", cls="muted"),
                  A("See unmet demand in Reports →", href="/reports#turned-away", cls="back-link"),
-                 hint="People queued for these after they were already booked: unmet demand"),
+                 hint="How many people queued for each room, and how many got a slot"),
         ]
-        return Page("Waitlist", *blocks, subtitle="Who is queuing for taken slots, and which resources are in demand.",
+        return Page("Waitlist", *blocks, subtitle="People waiting for rooms that are already booked, and the rooms most in demand.",
                     active="/waitlist", user=user)
     mine = my_waitlist(user["user_id"])
     offers = [w for w in mine if w["status"] == "offered" and (w.get("seconds_left") or w["minutes_left"]) > 0]
@@ -5255,7 +5282,7 @@ def get(session, days: str = "", which: str = ""):
         Div(Card("Turned away",
                  StatsRow(Stat("Joined a waitlist", away["joined"], note=f'{away["people"]} people'),
                           Stat("Got the room", away["claimed"], note=f'{away["claim_rate"]:g}% of them')),
-                 HBarChart([(w["label"], w["value"], f'{w["claimed"]} got it') for w in away["top"]]) if away["top"]
+                 HBarChart([(w["label"], w["value"], _got_slot(w["claimed"])) for w in away["top"]]) if away["top"]
                  else P("Nobody was turned away in this period.", cls="muted"),
                  hint=f"{period}: unmet demand", id="turned-away"),
             Card("Bookings by department",

@@ -423,6 +423,9 @@ def main():
                          "Need the GPU workstations for my dissertation model")
 
         # Waitlist: people queuing for popular rooms that are already booked.
+        WAIT_REASONS = ("Group project meeting", "Revision before an exam", "Quiet place to write my dissertation",
+                        "Practising a presentation", "Interview practice", "Study group for the coursework",
+                        "Recording for a module assignment", "Need a room with a big screen")
         cur.execute("""SELECT b.resource_id, b.booking_date, to_char(b.start_time,'HH24:MI'), to_char(b.end_time,'HH24:MI'),
                               b.user_id::text
                        FROM bookings b JOIN resources r ON r.resource_id = b.resource_id
@@ -431,7 +434,7 @@ def main():
             for p in random.sample([x for x in everyone if x["id"] != owner], 2 if i < 3 else 1):
                 cur.execute("""INSERT INTO waitlist (resource_id, user_id, booking_date, start_time, end_time, purpose,
                                    status, created_at) VALUES (%s, %s, %s, %s, %s, %s, 'waiting', %s)""",
-                            (rid, p["id"], d, s, e, "Would really like this slot", NOW - timedelta(hours=random.randint(1, 40))))
+                            (rid, p["id"], d, s, e, random.choice(WAIT_REASONS), NOW - timedelta(hours=random.randint(1, 40))))
                 demo.note(NOW - timedelta(hours=random.randint(1, 40)), p["id"], "waitlist.joined",
                           f"Booking slot {d} {s}–{e}")
         cur.execute("""SELECT resource_id, booking_date, to_char(start_time,'HH24:MI'), to_char(end_time,'HH24:MI')
