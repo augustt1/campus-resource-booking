@@ -58,6 +58,8 @@ NAV_ICONS = {
 
 # main.py sets this: user -> {path: number} for little counts on menu items.
 NAV_BADGES = lambda user: {}
+# Counts that are information rather than a job (shown grey, not added to the menu's red total).
+NAV_INFO = lambda user: {}
 # main.py sets this too: (user, active page) -> things to show above every page (live waitlist offers).
 PAGE_TOP = lambda user, active: []
 
@@ -75,9 +77,14 @@ def NavBar(user, active):
         return Nav()
     items = []
     badges = NAV_BADGES(user)
+    info = NAV_INFO(user)
 
     def count(path):
-        return Span(str(badges[path]), cls="nav-count", aria_label=f"{badges[path]} waiting") if badges.get(path) else None
+        if badges.get(path):
+            return Span(str(badges[path]), cls="nav-count", aria_label=f"{badges[path]} waiting")
+        if info.get(path):
+            return Span(str(info[path]), cls="nav-count info", aria_label=f"{info[path]} coming up")
+        return None
     for entry in NAV:
         if isinstance(entry[2], list):
             label, who, links = entry
@@ -922,6 +929,16 @@ cursor:pointer;}
 .rc-name{display:block;font-weight:700;font-size:14px;}
 .rc-meta{display:block;font-size:12px;color:var(--muted);}
 .rc-row[hidden]{display:none;}
+/* The app's own "Are you sure?" pop-up. */
+dialog.ask{border:0;border-radius:20px;padding:22px 24px 18px;width:min(440px,calc(100vw - 32px));
+box-shadow:0 24px 60px rgba(0,0,0,.25);background:var(--card,#fff);color:var(--dark);}
+dialog.ask::backdrop{background:rgba(22,22,22,.45);}
+.ask-title{margin:0 0 6px;font-size:18px;font-weight:800;letter-spacing:-.2px;}
+.ask-text{margin:0;color:var(--muted);font-size:14px;line-height:1.5;}
+.ask-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px;margin-top:18px;}
+.ask-alt[hidden]{display:none;}
+/* A count that is information, not a job (e.g. blocks coming up): grey, not red. */
+.nav-count.info{background:#e4ded2;color:#3a372f;}
 .nav-count{display:inline-grid;place-items:center;min-width:18px;height:18px;padding:0 5px;border-radius:999px;
 background:#e2342b;color:#fff;font-size:11px;font-weight:800;margin-left:6px;line-height:1;}
 .rq-chips{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:22px;}
@@ -2654,6 +2671,50 @@ document.addEventListener('DOMContentLoaded', function () {
 """
 
 
+ASK_JS = r"""
+// "Are you sure?" in the app's own pop-up instead of the browser's.
+// A form with data-confirm asks first; data-confirm-alt / -alt-form adds a
+// second choice that sends another form (e.g. remove just one day).
+(function () {
+  var dlg;
+  function build() {
+    dlg = document.createElement('dialog');
+    dlg.className = 'ask';
+    dlg.innerHTML = '<h3 class="ask-title"></h3><p class="ask-text"></p><div class="ask-actions">'
+      + '<button type="button" class="btn btn-ghost ask-no"></button>'
+      + '<button type="button" class="btn btn-ghost ask-alt"></button>'
+      + '<button type="button" class="btn ask-yes"></button></div>';
+    document.body.appendChild(dlg);
+    dlg.addEventListener('click', function (e) { if (e.target === dlg) dlg.close(); });   // click outside closes
+  }
+  document.addEventListener('submit', function (e) {
+    var form = e.target;
+    if (!form.dataset || !form.dataset.confirm || form.dataset.confirmed) return;
+    e.preventDefault();
+    if (!dlg) build();
+    var d = form.dataset;
+    dlg.querySelector('.ask-title').textContent = d.confirm;
+    var text = dlg.querySelector('.ask-text');
+    text.textContent = d.confirmText || ''; text.hidden = !d.confirmText;
+    var no = dlg.querySelector('.ask-no'), yes = dlg.querySelector('.ask-yes'), alt = dlg.querySelector('.ask-alt');
+    no.textContent = d.confirmNo || 'Cancel';
+    yes.textContent = d.confirmYes || 'Confirm';
+    yes.className = 'btn ask-yes ' + (d.confirmTone === 'primary' ? 'btn-primary' : 'btn-danger');
+    alt.hidden = !d.confirmAlt; alt.textContent = d.confirmAlt || '';
+    no.onclick = function () { dlg.close(); };
+    yes.onclick = function () { dlg.close(); form.dataset.confirmed = '1'; form.requestSubmit ? form.requestSubmit() : form.submit(); };
+    alt.onclick = function () {
+      dlg.close();
+      var other = document.getElementById(d.confirmAltForm);
+      if (other) other.submit();
+    };
+    dlg.showModal();
+    yes.focus();
+  }, true);
+})();
+"""
+
+
 CONFIRM_JS = r"""
 // The confirm step: re-check the slot whenever the date or times change,
 // and let "Book 17:30-19:30 instead" fill the times in place.
@@ -2862,6 +2923,7 @@ def Page(title, *content, subtitle=None, active="/", actions=None, user=None, he
             Script(INFO_JS),
             Script(BOOK_JS),
             Script(CONFIRM_JS),
+            Script(ASK_JS),
             Script(PASSWORD_JS),
             Script(BLOCK_JS),
             Script(MYCAL_JS),

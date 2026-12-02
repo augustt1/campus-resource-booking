@@ -1739,7 +1739,7 @@ def test_blocked_times_splits_current_from_earlier(client, sign_in_as, monkeypat
     monkeypatch.setattr(main, "list_blocks", lambda since=None: blocks)
     page = client.get("/blocks").text
     current, earlier = page.split("Earlier")[0], page.split("Earlier")[1]
-    assert "Open day" in current and "/blocks/8/edit" in current and "return confirm(" in current
+    assert "Open day" in current and "/blocks/8/edit" in current and "data-confirm=" in current
     assert "MSc" in earlier and "/blocks/7/edit" not in earlier     # finished blocks cannot be edited
 
 
@@ -1926,7 +1926,7 @@ def test_check_out_asks_first():
     b = {**todays("student-1"), "checked_in": "09:00", "end_time": "23:59"}
     buttons = main._attendance_buttons(b)
     html = main.to_xml(buttons[0]) if buttons else ""
-    assert not buttons or ("return confirm(" in html and "will be free for others" in html)
+    assert not buttons or ("data-confirm=" in html and "will be free for others" in html)
 
 
 def test_editing_checks_the_slot_without_clashing_with_itself(client, sign_in_as, monkeypatch):
@@ -1956,7 +1956,7 @@ def test_edit_page_has_a_room_box_and_a_cancel_section(client, sign_in_as, monke
     monkeypatch.setattr(main, "blocked_resources", lambda *a, **kw: {})
     monkeypatch.setattr(main, "my_overlaps", lambda *a: [])
     page = client.get("/bookings/7/edit").text
-    assert '<select name="resource_id"' in page and "Cancel this booking" in page and "return confirm(" in page
+    assert '<select name="resource_id"' in page and "Cancel this booking" in page and "data-confirm=" in page
     assert "Booking Date" not in page and ">Date<" in page
 
 
@@ -2535,3 +2535,54 @@ def test_a_block_can_repeat_for_half_a_year():
     days = main._block_dates("2027-01-04", "weekly", "2027-07-05")        # every week for six months
     assert len(days) == 27 and days[-1] == "2027-07-05"
     assert len(main._block_dates("2027-01-04", "daily", "2027-06-30")) == 178
+
+
+# ---- Blocked times: repeating blocks, removing, menu count ----
+
+def _blk(bid, day, made="2026-12-02 10:00", rid=3):
+    return {**booking("admin-1", "blocked"), "booking_id": bid, "resource_id": rid, "booking_date": day,
+            "start_time": "09:00", "end_time": "13:00", "purpose": "Exam: January assessments",
+            "user_name": "Morgan Hale", "created_at": main.datetime.fromisoformat(made),
+            "building": "Engineering", "room_code": "F1.07", "resource_name": "Engineering F1.07",
+            "resource_type": "Lecture Hall"}
+
+
+def test_repeating_block_shows_as_one_row(client, sign_in_as, monkeypatch):
+    sign_in_as(ADMIN)
+    weekly = [_blk(10 + i, (date(2027, 1, 5) + timedelta(days=7 * i)).isoformat()) for i in range(4)]
+    single = _blk(99, "2027-01-08", made="2026-12-01 09:00", rid=4)
+    monkeypatch.setattr(main, "list_blocks", lambda since=None: weekly + [single])
+    page = client.get("/blocks").text
+    assert "Every week · Tue · 09:00–13:00" in page and "05 Jan – 26 Jan · 4 days left" in page
+    assert "Remove all 4" in page and "Just Tue 05 Jan" in page and "/blocks/series/remove" in page
+    assert ">Blocked by<" in page and "Blocked days still to come" in page
+    assert ">Lecture Hall<" in page                       # the name already says the building and code
+    assert 'data-confirm="Remove this block?"' in page and "return confirm(" not in page
+
+
+def test_repeat_words():
+    assert main._repeat_words(["2027-01-04", "2027-01-05", "2027-01-06"]) == "Every day"
+    assert main._repeat_words(["2027-01-04", "2027-01-18"]) == "Every 2 weeks · Mon"
+    assert main._repeat_words(["2027-01-08", "2027-01-11", "2027-01-12"]) == "Every weekday"
+    assert main._repeat_words(["2027-01-04", "2027-01-09"]) == "2 dates"
+
+
+def test_remove_every_day_of_a_repeating_block(client, sign_in_as, monkeypatch):
+    sign_in_as(ADMIN)
+    days = {10 + i: _blk(10 + i, (date(2027, 1, 5) + timedelta(days=7 * i)).isoformat()) for i in range(3)}
+    changed = Recorder()
+    monkeypatch.setattr(main, "get_booking", lambda bid: days.get(bid))
+    monkeypatch.setattr(main, "set_booking_status", changed)
+    monkeypatch.setattr(main, "_freed", lambda *a: None)
+    monkeypatch.setattr(main, "log_activity", lambda *a, **k: None)
+    r = client.post("/blocks/series/remove", data={"ids": "10,11,12", "back": "/blocks"})
+    assert "Block removed from 3 days" in where(r) and [c[0] for c in changed.calls] == [10, 11, 12]
+
+
+def test_blocked_times_has_a_grey_count_in_the_menu(monkeypatch):
+    now = main.datetime.now()
+    monkeypatch.setattr(main, "list_blocks", lambda since=None: [_blk(1, "2027-01-05"), _blk(2, "2027-01-12")])
+    assert main._nav_info({"role": "admin"}) == {"/blocks": 2}
+    assert main._nav_info({"role": "student"}) == {}
+    html = main.to_xml(main.ui.NavBar({**ADMIN, "email": "a@b.c"}, "/"))
+    assert 'class="nav-count info"' in html

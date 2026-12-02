@@ -181,6 +181,17 @@ def post(session):
 
 
 # ---------------- helpers ----------------
+def _ask(title, text="", yes="Confirm", no="Cancel", danger=True, alt=None):
+    """Attributes for a form that asks before it is sent, in the app's own
+    pop-up (not the browser's). alt: (label, form id) for a second choice,
+    e.g. remove just one day of a repeating block."""
+    attrs = {"data-confirm": title, "data-confirm-text": text, "data-confirm-yes": yes, "data-confirm-no": no,
+             "data-confirm-tone": "danger" if danger else "primary"}
+    if alt:
+        attrs.update({"data-confirm-alt": alt[0], "data-confirm-alt-form": alt[1]})
+    return attrs
+
+
 def current_user(session):
     return session.get("user")
 
@@ -530,9 +541,9 @@ def _attendance_buttons(b, back="/bookings"):
         form = button("checkout", "Check out", "btn-primary")
         now = datetime.now().strftime("%H:%M")
         left = minutes_between(now, "24:00" if b["end_time"] == "00:00" else b["end_time"])
-        form.attrs["onsubmit"] = (f"return confirm('Check out of {b['resource_name'].replace(chr(39), chr(8217))} now? "
-                                  + (f"The remaining {_length(left)} will be free for others.')" if left > 0
-                                     else "')"))
+        form.attrs.update(_ask(f'Check out of {b["resource_name"]} now?',
+                               f"The remaining {_length(left)} will be free for others." if left > 0 else "",
+                               "Check out", danger=False))
         return [form]
     return []
 
@@ -1765,8 +1776,8 @@ def get(rid: int, session, msg: str = "", kind: str = "error"):
                         cls="btn btn-ghost btn-sm"),
                       Form(Button("Delete room", cls="btn btn-danger btn-sm"), method="post",
                            action=f"/resources/{rid}/delete", style="display:inline",
-                           onsubmit=f"return confirm('Delete {r['resource_name'].replace(chr(39), chr(8217))} "
-                                    "for good? This cannot be undone.')"),
+                           **_ask(f'Delete {r["resource_name"]} for good?', "This cannot be undone.",
+                                  "Delete room")),
                       cls="row-actions"))
     return Page(f'Edit {r["resource_name"]}', *([Alert(msg, kind)] if msg else []),
                 Card("Room details", _resource_form(r, f"/resources/{rid}/edit")), danger,
@@ -2130,6 +2141,21 @@ def _nav_badges(user):
 ui.NAV_BADGES = _nav_badges
 
 
+def _nav_info(user):
+    """Grey counts for admins: blocks on now or still to come (information, not a job)."""
+    if not user or user.get("role") != "admin":
+        return {}
+    try:
+        now = datetime.now()
+        n = sum(1 for b in list_blocks() if not _has_ended(b, now))
+    except Exception:
+        return {}
+    return {"/blocks": n} if n else {}
+
+
+ui.NAV_INFO = _nav_info
+
+
 ADMINS_DO_NOT_BOOK = "Admins do not make bookings. Block the resource instead if it needs to be kept free."
 
 
@@ -2491,8 +2517,9 @@ def get(bid: int, session, msg: str = "", kind: str = "error", back: str = "/boo
                     "The request is withdrawn and no admin will need to decide it.", cls="muted"),
                   Form(Button("Cancel booking" if not pending else "Withdraw request", cls="btn btn-danger btn-sm"),
                        method="post", action=f'/bookings/{bid}/status?to=cancelled&back={quote_plus(back)}',
-                       onsubmit="return confirm('" + ("Cancel this booking? This cannot be undone." if not pending
-                                                      else "Withdraw this request?") + "')"))
+                       **(_ask("Cancel this booking?", "This cannot be undone.", "Cancel booking", no="Keep it")
+                          if not pending else _ask("Withdraw this request?", "No admin will need to decide it.",
+                                                   "Withdraw request", no="Keep it"))))
     who = "your booking" if mine else f"{b['user_name']}'s booking"
     return Page(f'Change {b["resource_name"]}', *([Alert(msg, kind)] if msg else []),
                 Card(f'Now: {_booking_line(b)}', form, hint=f"Changing {who}"),
@@ -3275,7 +3302,7 @@ def get(session, msg: str = "", kind: str = "ok"):
     def leave(w):
         return Form(Button("Leave queue", cls="btn btn-ghost btn-sm"), method="post",
                     action=f'/waitlist/{w["wait_id"]}/leave', style="display:inline",
-                    onsubmit="return confirm('Leave this queue? You lose your place.')")
+                    **_ask("Leave this queue?", "You lose your place.", "Leave queue", no="Stay in the queue"))
 
     def chances(w):
         places, got = odds.get(w["resource_id"], (0, 0))
@@ -3529,8 +3556,9 @@ def get(session, reason: str = "", msg: str = "", kind: str = "info"):
                 Span(cls="spacer"),
                 Form(Button(f"Approve all with no clash ({len(clean)})", cls="btn btn-primary btn-sm"),
                      method="post", action="/requests/approve-all",
-                     onsubmit=f"return confirm('Approve {len(clean)} request{'s' if len(clean) != 1 else ''}? "
-                              "Requests that clash or whose room is taken are skipped.')")
+                     **_ask(f"Approve {len(clean)} request{'s' if len(clean) != 1 else ''}?",
+                            "Requests that clash, or whose room is taken, are skipped.", f"Approve {len(clean)}",
+                            danger=False))
                 if len(clean) > 1 else None,
                 cls="chip-group rq-chips")
 
@@ -3805,39 +3833,126 @@ def _end_of(b):
     return "24:00" if b["end_time"] == "00:00" else b["end_time"]
 
 
+def _block_series(blocks):
+    """Group the days of one repeating block (same room, times, reason and
+    who made it, made in the same minute) so they show as one row."""
+    groups = {}
+    for b in blocks:
+        made = b.get("created_at")
+        key = (b["resource_id"], b["purpose"], b["start_time"], b["end_time"], b["user_id"],
+               made.strftime("%Y-%m-%d %H:%M") if made else b["booking_id"])
+        groups.setdefault(key, []).append(b)
+    out = [sorted(g, key=lambda x: x["booking_date"]) for g in groups.values()]
+    return sorted(out, key=lambda g: (g[0]["booking_date"], g[0]["start_time"]))
+
+
+def _repeat_words(days):
+    """'Every week · Tue', 'Every day', 'Every weekday', 'Every 2 weeks · Tue' or '5 dates'."""
+    ds = [date.fromisoformat(d) for d in days]
+    gaps = {(b - a).days for a, b in zip(ds, ds[1:])}
+    dow = ds[0].strftime("%a")
+    if gaps == {1}:
+        return "Every day"
+    if gaps == {7}:
+        return f"Every week · {dow}"
+    if gaps == {14}:
+        return f"Every 2 weeks · {dow}"
+    if gaps <= {1, 3} and all(d.weekday() < 5 for d in ds):
+        return "Every weekday"
+    return f"{len(ds)} dates"
+
+
 def _block_card_rows(blocks, back, earlier=False):
     now = datetime.now()
 
-    def row(b):
+    def times(b):
+        return "All day" if b["start_time"] == "00:00" and _end_of(b) == "24:00" else f'{b["start_time"]}–{_end_of(b)}'
+
+    def where(b):
+        """The room's building and code, unless its name already says them; else its type."""
+        bits = [x for x in (b.get("building"), b.get("room_code")) if x and x not in b["resource_name"]]
+        return " ".join(bits) or (b.get("resource_type") or "")
+
+    def row(series):
+        b, n = series[0], len(series)
         reason, details = _split_label(b["purpose"])
-        live = _is_now(b, now)
-        who = f'By {b["user_name"]}' + (f', {_pretty_date(b["created_at"].date().isoformat(), "%d %b")}'
-                                         if b.get("created_at") else "")
-        actions = [] if earlier else [
-            A("Edit", href=f'/blocks/{b["booking_id"]}/edit', cls="btn btn-ghost btn-sm"),
-            Form(Button("Remove", cls="btn btn-ghost btn-sm"), method="post",
-                 action=f'/bookings/{b["booking_id"]}/status?to=cancelled&back={back}', style="display:inline",
-                 onsubmit=f"return confirm('Remove the block on {b['resource_name'].replace(chr(39), chr(8217))}, "
-                          f"{_pretty_date(b['booking_date'], '%a %d %b')} {b['start_time']}–{b['end_time']}? "
-                          "It can be booked again straight away.')")]
+        live = any(_is_now(x, now) for x in series)
+        who = b["user_name"] + (f', {_pretty_date(b["created_at"].date().isoformat(), "%d %b")}'
+                                if b.get("created_at") else "")
+        if n == 1:
+            when = Cell(_day_label(b["booking_date"]), times(b))
+        else:
+            first, last = series[0]["booking_date"], series[-1]["booking_date"]
+            span = f'{_pretty_date(first, "%d %b")} – {_pretty_date(last, "%d %b")}'
+            when = Cell(f'{_repeat_words([x["booking_date"] for x in series])} · {times(b)}',
+                        f"{span} · {n} days" + (" left" if not earlier else ""))
+        actions = []
+        if not earlier:
+            actions.append(A("Edit", href=f'/blocks/{b["booking_id"]}/edit', cls="btn btn-ghost btn-sm",
+                             title="Edit the next date" if n > 1 else None))
+            next_day = _pretty_date(b["booking_date"], "%a %d %b")
+            if n == 1:
+                actions.append(Form(Button("Remove", cls="btn btn-ghost btn-sm"), method="post",
+                                    action=f'/bookings/{b["booking_id"]}/status?to=cancelled&back={back}',
+                                    style="display:inline",
+                                    **_ask("Remove this block?",
+                                           f'{b["resource_name"]} · {next_day} · {times(b)}. People can book this '
+                                           "time again straight away.", "Remove block", no="Keep it")))
+            else:
+                one = f'rm-one-{b["booking_id"]}'
+                actions.append(Form(method="post", action=f'/bookings/{b["booking_id"]}/status?to=cancelled&back={back}',
+                                    id=one, hidden=True))
+                actions.append(Form(Hidden(name="ids", value=",".join(str(x["booking_id"]) for x in series)),
+                                    Hidden(name="back", value=back),
+                                    Button("Remove…", cls="btn btn-ghost btn-sm"), method="post",
+                                    action="/blocks/series/remove", style="display:inline",
+                                    **_ask("Remove this block?",
+                                           f'{b["resource_name"]} · {_repeat_words([x["booking_date"] for x in series])}'
+                                           f' · {times(b)} · {n} days left. People can book these times again.',
+                                           f"Remove all {n}", no="Keep it", alt=(f"Just {next_day}", one))))
         return Tr(Td(Div(b["resource_name"], Span("Now", cls="badge now") if live else None, cls="cell-main"),
-                     Div(f'{b["building"]} {b["room_code"]}'.strip(), cls="cell-sub")),
-                  Cell(_day_label(b["booking_date"]), "All day" if b["start_time"] == "00:00" and _end_of(b) == "24:00"
-                       else f'{b["start_time"]}–{b["end_time"]}'),
+                     Div(where(b), cls="cell-sub")),
+                  when,
                   Cell(reason, details),
                   Td(who, cls="cell-sub"),
                   Td(Div(*actions, cls="row-actions", style="justify-content:flex-end") if actions else None),
                   cls="now-row" if live else None)
-    return [row(b) for b in blocks]
+    return [row(g) for g in _block_series(blocks)]
 
 
 def _blocks_card(blocked, hint=None, back="/blocks"):
     """Blocks that are on now or still to come, with Edit and Remove."""
     return Card("Coming up and current",
-                DataTable(["Resource", "When", "Reason", "Blocked", ""], _block_card_rows(blocked, back),
+                DataTable(["Resource", "When", "Reason", "Blocked by", ""], _block_card_rows(blocked, back),
                           empty_msg="Nothing is blocked. Use Block a resource for maintenance, "
                                     "exams or university events."),
                 hint=hint or "Out of use: nobody can book these times", flush=True)
+
+
+@rt("/blocks/series/remove")
+def post(session, ids: str = "", back: str = "/blocks"):
+    """Remove every day of a repeating block at once."""
+    guard = admin_only(session, "/")
+    if guard:
+        return guard
+    back = _back(back)
+    me = current_user(session)["user_id"]
+    gone = []
+    for bid in [parse_int(x) for x in ids.split(",")][:MAX_BLOCK_DAYS]:
+        b = get_booking(bid) if bid else None
+        if not b or b["status"] != "blocked" or _has_ended(b):
+            continue
+        set_booking_status(bid, "cancelled")
+        _freed(b["resource_id"], b["booking_date"])
+        gone.append(b)
+    if not gone:
+        return go(back, "Nothing to remove: those dates have already gone.", "warn")
+    first, last = gone[0], gone[-1]
+    log_activity(me, "block.removed", f'{first["resource_name"]} · {len(gone)} days, {_pretty_date(first["booking_date"], "%a %d %b")} '
+                 f'to {_pretty_date(last["booking_date"], "%a %d %b")} · {first.get("purpose") or "out of use"}',
+                 resource_id=first["resource_id"])
+    return go(back, f'Block removed from {len(gone)} day{"s" if len(gone) != 1 else ""}. {first["resource_name"]} '
+              "can be booked again at those times.")
 
 
 @rt("/blocks")
@@ -3853,13 +3968,13 @@ def get(session, msg: str = "", kind: str = "info"):
     this_week = sum(1 for b in current if b["booking_date"] <= week_end)
     out_now = len({b["resource_id"] for b in current if _is_now(b, now)})
     summary = StatsRow(
-        Stat("This week", this_week, note="blocks from today to Sunday"),
-        Stat("Out of use now", out_now, note="room" + ("" if out_now == 1 else "s") + " blocked right now",
+        Stat("This week", this_week, note="Blocked days from today to Sunday"),
+        Stat("Out of use now", out_now, note=("Room" if out_now == 1 else "Rooms") + " blocked right now",
              tone="risk" if out_now else ""),
-        Stat("Coming up", len(current), note="blocks still to come"))
+        Stat("Coming up", len(current), note="Blocked days still to come"))
     return Page("Blocked times", *([Alert(msg, kind)] if msg else []), Div(summary, style="margin-bottom:18px"),
                 _blocks_card(current),
-                Card("Earlier", DataTable(["Resource", "When", "Reason", "Blocked", ""],
+                Card("Earlier", DataTable(["Resource", "When", "Reason", "Blocked by", ""],
                                           _block_card_rows(earlier, "/blocks", earlier=True)),
                      hint="The last 30 days", flush=True) if earlier else None,
                 subtitle="Resources taken out of use for maintenance, exams, teaching or events.",
