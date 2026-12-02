@@ -27,25 +27,30 @@ from dotenv import load_dotenv
 from fasthtml.common import *
 
 import auth
+import ui
 import checkin_codes
 from validation import (check_in_error, check_out_error, early_finish, early_start, minutes_between,
                         CHECK_IN_EARLY, rule_for, slot_problem, limit_error, outside_department, rank_spaces,
-                        teaching_error)
+                        teaching_error, TYPE_RULES, SHARED_DEPARTMENTS)
 from validation import parse_date, parse_time, parse_int, safe_kind, booking_error, resource_error, MAX_CAPACITY, MAX_NAME
 from db import (
     OPEN_HOUR, CLOSE_HOUR, PARALLEL_READS, STATUSES, STATUS_LABELS, MAX_PENDING_REQUESTS, type_names, get_profile,
-    list_resources, get_resource, create_resource, update_resource, delete_resource,
-    BLOCK_REASONS, list_blocks,
+    list_resources, get_resource, create_resource, update_resource, delete_resource, set_resource_active,
+    future_bookings_for, list_departments,
+    BLOCK_REASONS, list_blocks, bookings_in_the_way, bookings_in_the_way_many, update_block,
     bookings_between, list_bookings, get_booking, has_clash, booked_resource_ids, blocked_resources, create_booking, count_mine_on, warm_up,
-    update_booking, log_activity, list_activity, ACTIVITY_KINDS,
+    update_booking, log_activity, list_activity, ACTIVITY_KINDS, activity_today, purge_old_activity,
+    SECURITY_ACTIONS, EXPORT_ACTIONS, KEEP_SIGNINS_DAYS, KEEP_ACTIVITY_DAYS,
     NO_SHOW_AFTER, release_no_shows, mark_no_show,
     MAX_WAITS, join_waitlist, get_wait, my_waitlist, count_waits, waiting_for, offer_overlaps, make_offer,
-    set_wait_status, expire_offers, offers_for, waitlist_demand, all_waiting,
-    set_booking_status, slots_for, slots_on, bookings_on, check_in, check_out, my_overlaps, count_pending, list_pending, approve_booking,
+    set_wait_status, expire_offers, offers_for, waitlist_demand, all_waiting, waitlist_odds,
+    set_booking_status, slots_for, slots_on, check_in, check_out, my_overlaps, count_pending, list_pending, approve_booking,
+    expire_requests, booking_records, count_all_pending, EXPIRED_NOTE,
 )
 from analytics import (kpis, bookings_by_type, weekly_trend, most_booked, by_building,
                        today_snapshot, hourly_demand, deep_dive, clean_period, PERIODS, DAY_FILTERS,
-                       resource_usage, insights)
+                       resource_usage, insights, utilisation, turned_away, request_stats, blocked_hours,
+                       by_department, change, OUTCOMES)
 from ui import (
     Page, Alert, Card, Stat, StatsRow, StatusBadge, Cell, DataTable, DetailList,
     WeekCalendar, CalendarDialog,
@@ -58,7 +63,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 # Pages that can be opened without signing in.
-PUBLIC_PATHS = [r"/signin", r"/favicon\.ico"]
+PUBLIC_PATHS = [r"/signin", r"/help", r"/favicon\.ico"]
 
 
 def require_sign_in(req, sess):
@@ -118,11 +123,40 @@ CHECKIN_TRIES = 5          # wrong codes allowed per booking in ...
 CHECKIN_LOCKOUT = 300      # ... this many seconds, so codes cannot be guessed
 
 
+SESSION_HOURS = 8
+SIGNIN_TRIES = 5           # wrong passwords allowed for one email in ...
+SIGNIN_WINDOW = 600        # ... this many seconds, before sign-in pauses for it
+_signin_failures = {}      # email -> times of recent wrong attempts (kept in memory)
+_signin_lock = threading.Lock()
+
+
+def _signin_paused(email, now=None):
+    """True while this email has had too many wrong passwords recently."""
+    now = now or time.time()
+    with _signin_lock:
+        recent = [t for t in _signin_failures.get(email, []) if now - t < SIGNIN_WINDOW]
+        _signin_failures[email] = recent
+        return len(recent) >= SIGNIN_TRIES
+
+
+def _signin_failed(email, now=None):
+    with _signin_lock:
+        _signin_failures.setdefault(email, []).append(now or time.time())
+
+
+def _mask_email(email):
+    """'student@example.com' -> 'stu…@example.com', for the activity log."""
+    name, _, domain = (email or "").partition("@")
+    return (name[:3] + "…" if len(name) > 3 else name[:1] + "…") + ("@" + domain if domain else "")
+
+
 app, rt = fast_app(
     hdrs=(),
     on_startup=[keep_connections_warm],
     before=Beforeware(require_sign_in, skip=PUBLIC_PATHS),
     secret_key=os.environ.get("SESSION_SECRET"),
+    # Sign people out after 8 hours, so a shared library PC does not stay signed in for a year.
+    max_age=SESSION_HOURS * 3600,
     exception_handlers={Exception: error_page},
 )
 
@@ -199,10 +233,14 @@ def _pretty_date(iso, fmt="%a %d %b %Y"):
 def get(session, msg: str = "", kind: str = "error", next: str = "/"):
     if current_user(session):
         return go(_safe_next(next))
+    # The email comes back from the session, never the address bar (personal data stays out of URLs).
+    email = session.pop("signin_email", "")
     form = Form(
         Div(
-            Field("email", type="email", autocomplete="username", required=True, autofocus=True),
-            Field("password", type="password", autocomplete="current-password", required=True),
+            Field("email", value=email, type="email", autocomplete="username", required=True,
+                  autofocus=not email, label="University email"),
+            Field("password", type="password", autocomplete="current-password", required=True,
+                  autofocus=bool(email), label="Password"),
             cls="form-grid",
         ),
         Hidden(name="next", value=next),
@@ -212,14 +250,21 @@ def get(session, msg: str = "", kind: str = "error", next: str = "/"):
     return Page(
         "Sign in",
         Div(
+            Div(Span(I(), I(), I(), cls="brand-shapes big", aria_hidden="true"),
+                H1("Campus Booking"),
+                P("Book study rooms, labs and equipment across campus.", cls="muted"), cls="auth-hero"),
             Alert(msg, kind) if msg else None,
-            Card("Welcome back", form),
-            P("Accounts are issued by the university. Contact Learning Resources if you cannot sign in.",
-              cls="auth-note"),
+            Card("Sign in", form),
+            Details(Summary("Forgot your password?"),
+                    P("Accounts are issued by the university, so passwords are reset by Learning Resources: "
+                      "ask at the Library help desk with your university ID. Nobody will ever email you a link "
+                      "asking for your password. ", A("More about signing in", href="/help#signing-in"),
+                      cls="muted"), cls="auth-forgot"),
+            P(f"You stay signed in for {SESSION_HOURS} hours. ",
+              A("How it works and your privacy", href="/help"), cls="auth-note"),
             cls="auth-wrap",
         ),
-        subtitle="Use your university email and password.",
-        active="",
+        active="/signin", bare=True,
     )
 
 
@@ -227,8 +272,14 @@ def get(session, msg: str = "", kind: str = "error", next: str = "/"):
 def post(session, email: str = "", password: str = "", next: str = "/"):
     email = email.strip().lower()
     back = f"/signin?next={quote_plus(next)}"
+    session["signin_email"] = email[:200]
     if not email or not password:
         return go(back, "Enter your email and password.", "error")
+    if _signin_paused(email):
+        # The same words for every email, so this never reveals which emails have accounts.
+        log_activity(None, "signin.paused", f"Too many wrong passwords for {_mask_email(email)}")
+        return go(back, f"Too many attempts. Wait {SIGNIN_WINDOW // 60} minutes and try again, "
+                  "or ask Learning Resources to reset your password.", "error")
     try:
         result = auth.sign_in(email, password)
     except auth.AuthUnavailable:
@@ -236,9 +287,14 @@ def post(session, email: str = "", password: str = "", next: str = "/"):
 
     profile = get_profile(result["user_id"]) if result else None
     if not profile:
+        _signin_failed(email)
+        log_activity(None, "signin.failed", f"Wrong email or password for {_mask_email(email)}")
         # One message for every failure, so nobody can discover which emails have accounts.
         return go(back, "Email or password is incorrect.", "error")
 
+    session.pop("signin_email", None)
+    with _signin_lock:
+        _signin_failures.pop(email, None)
     session["user"] = {
         "user_id": profile["user_id"],
         "first_name": profile["first_name"],
@@ -258,6 +314,13 @@ def post(session):
 
 
 # ---------------- Account ----------------
+def _term_start(today=None):
+    """The first day of the current university term (Sep, Jan or Apr)."""
+    today = today or date.today()
+    month = 9 if today.month >= 9 else 4 if today.month >= 4 else 1
+    return today.replace(month=month, day=1)
+
+
 @rt("/account")
 def get(session, msg: str = "", kind: str = "info"):
     user = current_user(session)
@@ -270,31 +333,94 @@ def get(session, msg: str = "", kind: str = "info"):
         ("Department", profile["department"]),
         ("Course", profile["course"] if profile["role"] == "student" else "Not applicable"),
     ])
+    glance = None
+    if user["role"] != "admin":
+        got = _together(mine=lambda: list_bookings(user_id=user["user_id"], limit=500),
+                        waits=lambda: my_waitlist(user["user_id"]))
+        term = _term_start().isoformat()
+        this_term = [b for b in got["mine"] if b["booking_date"] >= term]
+        kept = [b for b in this_term if b["status"] in ("confirmed", "completed", "no_show")]
+        glance = Card("Your bookings at a glance", StatsRow(
+            Stat("This term", len(kept), unit="bookings", note=f'since {_pretty_date(term, "%d %b")}',
+                 href="/bookings"),
+            Stat("No-shows", sum(1 for b in this_term if b["status"] == "no_show"),
+                 note="booked but never checked in", href="/bookings"),
+            Stat("Requests waiting", sum(1 for b in got["mine"] if b["status"] == "pending"
+                                         and not _has_ended(b)), note="for an admin to decide", href="/bookings"),
+            Stat("Waitlist places", len(got["waits"]), note="slots you are queuing for", href="/waitlist"),
+        ))
     return Page(
         "Account",
         Alert(msg, kind) if msg else None,
+        glance,
         Card("Your details", details, hint="Managed by the university"),
-        Card("Security",
-             P("Change the password you use to sign in.", cls="muted", style="margin-bottom:14px"),
-             A("Change password", href="/account/password", cls="btn btn-ghost")),
-        subtitle="Your profile and sign-in settings.",
+        Div(Card("Security",
+                 P("Change the password you use to sign in.", cls="muted", style="margin-bottom:14px"),
+                 A("Change password", href="/account/password", cls="btn btn-ghost")),
+            Card("Your data",
+                 P("Download everything Campus Booking stores about you: your details, every booking and "
+                   "request, and your waitlist places, as a spreadsheet (CSV).", cls="muted",
+                   style="margin-bottom:14px"),
+                 A("Download my data", href="/account/export", cls="btn btn-ghost"),
+                 A("What we store and who can see it", href="/help", cls="back-link",
+                   style="margin-left:12px")),
+            cls="two-col"),
+        subtitle="Your profile, your data and your sign-in.",
         active="", user=user,
     )
+
+
+@rt("/account/export")
+def get(session):
+    """Everything stored about the signed-in person, as one CSV file."""
+    import csv, io
+    user = current_user(session)
+    profile = get_profile(user["user_id"])
+    got = _together(mine=lambda: list_bookings(user_id=user["user_id"], limit=5000),
+                    waits=lambda: my_waitlist(user["user_id"]),
+                    past=lambda: my_waitlist(user["user_id"], active=False, limit=500))
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["Your details"])
+    for k, v in (("Name", f'{profile["first_name"]} {profile["last_name"]}'), ("Email", user["email"]),
+                 ("University ID", profile["university_id"]), ("Role", profile["role"]),
+                 ("Department", profile["department"] or ""), ("Course", profile.get("course") or "")):
+        w.writerow([k, v])
+    w.writerow([])
+    w.writerow(["Your bookings and requests"])
+    w.writerow(["Date", "Start", "End", "Resource", "Building", "Room", "Purpose", "Status", "Checked in",
+                "Checked out", "Class size", "Decision note"])
+    for b in got["mine"]:
+        w.writerow([b["booking_date"], b["start_time"], b["end_time"], b["resource_name"], b["building"],
+                    b["room_code"], b["purpose"] or "", b["status"], b.get("checked_in") or "",
+                    b.get("checked_out") or "", b.get("attendees") or "", b.get("decision_note") or ""])
+    w.writerow([])
+    w.writerow(["Your waitlist places"])
+    w.writerow(["Date", "Start", "End", "Resource", "Status"])
+    for x in got["waits"] + got["past"]:
+        w.writerow([x["booking_date"], x["start_time"], x["end_time"], x["resource_name"], x["status"]])
+    log_activity(user["user_id"], "account.exported", "Downloaded their own data")
+    return Response(out.getvalue(), media_type="text/csv",
+                    headers={"Content-Disposition": 'attachment; filename="my-campus-booking-data.csv"'})
 
 
 @rt("/account/password")
 def get(session, msg: str = "", kind: str = "error"):
     user = current_user(session)
+    checks = ["len>=12", "len<=128", "upper", "lower", "digit", "special"]
     form = Form(
         Div(
-            Field("current_password", type="password", autocomplete="current-password", required=True),
-            Field("new_password", type="password", autocomplete="new-password", required=True),
+            Field("current_password", type="password", autocomplete="current-password", required=True,
+                  label="Current password"),
+            Field("new_password", type="password", autocomplete="new-password", required=True,
+                  label="New password"),
             Field("confirm_password", type="password", autocomplete="new-password", required=True,
                   label="Confirm new password"),
+            Div(cls="pw-match", id="pw-match", aria_live="polite"),
             cls="form-grid",
         ),
         P("Your new password needs:", cls="muted", style="margin:16px 0 0;font-size:13px"),
-        Ul(*[Li(rule) for rule in auth.PASSWORD_RULES], cls="rules"),
+        Ul(*[Li(rule, data_check=c) for rule, c in zip(auth.PASSWORD_RULES, checks)], cls="rules", id="pw-rules"),
         Button("Update password", cls="btn btn-primary"),
         method="post", action="/account/password",
     )
@@ -380,7 +506,13 @@ def _attendance_buttons(b, back="/bookings"):
         return [A("Check in", href=f'/bookings/{b["booking_id"]}/checkin?back={quote_plus(back)}',
                   cls="btn btn-primary btn-sm")]
     if not check_out_error(b):
-        return [button("checkout", "Check out", "btn-primary")]
+        form = button("checkout", "Check out", "btn-primary")
+        now = datetime.now().strftime("%H:%M")
+        left = minutes_between(now, "24:00" if b["end_time"] == "00:00" else b["end_time"])
+        form.attrs["onsubmit"] = (f"return confirm('Check out of {b['resource_name'].replace(chr(39), chr(8217))} now? "
+                                  + (f"The remaining {_length(left)} will be free for others.')" if left > 0
+                                     else "')"))
+        return [form]
     return []
 
 
@@ -455,9 +587,9 @@ def _busiest_card(days=7, which="all", page="/reports", data=None):
         end = f"{(int(lbl[:2]) + 1) % 24:02d}:00"
         return f"{lbl}–{end if end != '00:00' else '24:00'}<br><b>{v:g}</b> booking{'s' if v != 1 else ''} in progress"
 
+    # On Reports the period picker at the top of the page sets the period,
+    # so this card only chooses which days of the week to count.
     controls = Div(
-        Div(*[chip(label.replace("Last ", ""), d, which) for d, label in PERIODS.items()],
-            cls="chip-group", role="group", aria_label="Period"),
         Div(*[chip(label, days, key) for key, (label, _) in DAY_FILTERS.items()],
             cls="chip-group", role="group", aria_label="Days of the week"),
         cls="chip-row",
@@ -471,44 +603,9 @@ def _busiest_card(days=7, which="all", page="/reports", data=None):
     return Card("Busiest times of day", controls, chart, hint=shown, id="busiest")
 
 
-def _schedule_card(schedule):
-    """Every booking on campus today, with whether each person has arrived."""
-    now = datetime.now().strftime("%H:%M")
-    rows = []
-    for b in schedule:
-        running = b["status"] == "confirmed" and b["start_time"] <= now < b["end_time"]
-        over = b["end_time"] <= now
-        if b["status"] == "no_show":
-            state = Span("No show", cls="badge no_show")
-        elif b.get("booked_end"):
-            state = Span("Left early", cls="badge completed")
-        elif b["status"] != "confirmed" or over:
-            state = Span("Finished", cls="badge completed")
-        elif running:
-            state = (Span("Checked in", cls="badge confirmed") if b.get("checked_in")
-                     else Span("Not checked in", cls="badge pending"))
-        else:
-            state = Span("Later today", cls="badge inactive")
-        attended = _attendance(b)
-        rows.append(Tr(Td(f'{b["start_time"]}–{b["end_time"]}', style="font-variant-numeric:tabular-nums;white-space:nowrap"),
-                       Cell(b["resource_name"], f'{b["building"]} {b["room_code"]}'),
-                       Cell(b["user_name"], b["university_id"]),
-                       Td(b["purpose"] or "—"),
-                       Td(state, Div(attended, cls="cell-sub", style="margin-top:4px") if attended else None)))
-    return Card("Today's schedule",
-                DataTable(["Time", "Resource", "Booked by", "Purpose", ""], rows,
-                          empty_msg="Nothing is booked for today."),
-                hint="Every booking across campus", flush=True)
-
-
 def _admin_overview(days=7, which="all"):
     """What an admin needs first: today, requests to decide, then the trend."""
-    days, which = clean_period(days, which)
-    got = _together(
-        today=today_snapshot, pending=list_pending,
-        weeks=lambda: weekly_trend(8, 4), hours=lambda: hourly_demand(days, which),
-        schedule=lambda: bookings_on(date.today()),
-    )
+    got = _together(today=today_snapshot, pending=list_pending)
     t = got["today"]
     waiting = len(got["pending"])
     change = t["change"]
@@ -524,16 +621,92 @@ def _admin_overview(days=7, which="all"):
              note="Review requests" if waiting else "nothing waiting",
              tone="warn" if waiting else "", href="/requests"),
         Stat("Last 7 days", t["last_7_days"], unit="bookings", note=trend,
-             note_tone="up" if change > 0 else "down" if change < 0 else ""),
+             note_tone="up" if change > 0 else "down" if change < 0 else "", href="/reports?days=7"),
     )
 
-    return [
-        Card("Today on campus", tiles, hint=_pretty_date(date.today().isoformat(), "%A %d %B")),
-        Div(Card("Bookings per week", _week_chart(8, 4, got["weeks"]), hint="Last 8 weeks and next 4"),
-            _busiest_card(days, which, page="/", data=got["hours"]),
-            cls="two-col"),
-        _schedule_card(got["schedule"]),
-    ]
+    return Card("Today on campus", tiles, hint=_pretty_date(date.today().isoformat(), "%A %d %B")), got["pending"]
+
+
+def _needs_attention(pending, now=None):
+    """Things an admin should act on now; None when there is nothing."""
+    now = now or datetime.now()
+    today, clock = now.date().isoformat(), now.strftime("%H:%M")
+    soon = (now + timedelta(hours=2)).strftime("%H:%M")
+    items = []
+    try:
+        alerts = activity_today()["security"]
+    except Exception:
+        alerts = 0
+    if alerts:
+        items.append(A(f'{alerts} security alert{"s" if alerts != 1 else ""} today',
+                       href="/activity?view=security", cls="attn-item risk"))
+    starting = [b for b in pending if b["booking_date"] == today and clock <= b["start_time"] <= soon]
+    if starting:
+        items.append(A(f'{len(starting)} request{"s" if len(starting) != 1 else ""} '
+                       f'start{"s" if len(starting) == 1 else ""} within 2 hours', href="/requests", cls="attn-item warn"))
+    try:
+        out = [b for b in list_blocks() if _is_now(b, now)]
+    except Exception:
+        out = []
+    for b in out[:3]:
+        items.append(A(f'{b["resource_name"]} out of use now ({_split_label(b["purpose"])[0].lower()})',
+                       href="/blocks", cls="attn-item"))
+    if len(out) > 3:
+        items.append(A(f"+{len(out) - 3} more rooms out of use", href="/blocks", cls="attn-item"))
+    if not items:
+        return None
+    return Div(Strong("Needs attention", cls="attn-title"), *items, cls="attn")
+
+
+def _requests_card(pending):
+    """The requests waiting for a decision, with quick Approve and Decline."""
+    def act(b, to, label, style):
+        return Form(Button(label, cls=f"btn {style} btn-sm"), method="post", style="display:inline",
+                    action=f'/bookings/{b["booking_id"]}/status?to={to}&back=/')
+    rows = []
+    for b in pending[:5]:
+        others, other_dept = _request_reasons(b)
+        why = ("Outside own department" if other_dept else "") + (" · " if other_dept and others else "") + \
+              ("Already holds another room then" if others else "")
+        rows.append(Tr(Cell(b["resource_name"], f'{_pretty_date(b["booking_date"], "%a %d %b")} '
+                                                f'{b["start_time"]}–{b["end_time"]}'),
+                       Cell(b["user_name"], b["purpose"] or "No reason given"),
+                       Td(why or "—", cls="cell-sub"),
+                       Td(Div(act(b, "confirmed", "Approve", "btn-primary"), act(b, "declined", "Decline", "btn-danger"),
+                              cls="row-actions", style="flex-wrap:nowrap"))))
+    more = len(pending) - len(rows)
+    return Card(f"Waiting for your decision · {len(pending)}",
+                DataTable(["Booking", "Requested by", "Why it needs approval", ""], rows),
+                P(A(f"See all {len(pending)} on Requests →" if more > 0 else "Open Requests →", href="/requests"),
+                  cls="cal-more", style="padding:0 16px 14px"),
+                hint="Oldest first", flush=True)
+
+
+def _popular_now(session):
+    """The most-booked rooms this person can book, with whether each is free now."""
+    user = current_user(session)
+    rooms = [r for r in (most_booked(8, role=user["role"]) or most_booked(8))
+             if not (rule_for(r["resource_type"]).staff_only and user["role"] == "student")][:3]
+    if not rooms:
+        return None
+    today, now = date.today().isoformat(), datetime.now().strftime("%H:%M")
+    slots = slots_on(today)
+    cards = []
+    for r in rooms:
+        mine = slots.get(r["resource_id"], [])
+        current = next((s for s in mine if s["start_time"] <= now < s["end_time"]), None)
+        if current:
+            state, tone = f'In use until {current["end_time"]}', "cancelled"
+        else:
+            state = _next_free(mine, rule_for(r["resource_type"]))
+            tone = "confirmed" if state.startswith("Free") else "completed"
+        cards.append(ListingCard(
+            icon=r["icon"], title=r["resource_name"], meta=f'{r["building"]} {r["room_code"]} · {r["resource_type"]}',
+            body=Span(state, cls=f"badge {tone}"),
+            action=Div(A("Book", href=f'/bookings/new?resource_id={r["resource_id"]}', cls="btn btn-primary btn-sm"),
+                       _info_button(r, label="Info"), cls="row-actions")))
+    return Card("Popular right now", Div(*cards, cls="listing-grid"),
+                hint=f'The rooms {"staff" if user["role"] == "staff" else "students"} book most')
 
 
 @rt("/")
@@ -541,70 +714,26 @@ def get(req, session, msg: str = "", kind: str = "info", days: str = "", which: 
     _sweep_no_shows()
     cal = _cal_from_request(req)                 # the calendar's view and dates (when JavaScript is off)
     user = current_user(session)
-    upcoming = list_bookings(upcoming=True, user_id=user["user_id"], limit=6)
-    rows = [
-        Tr(Cell(b["resource_name"], f'{b["building"]} {b["room_code"]}'),
-           Td(_pretty_date(b["booking_date"])),
-           Td(f'{b["start_time"]}–{b["end_time"]}'),
-           Td(b["purpose"] or "—"),
-           Td(StatusBadge(b["status"])))
-        for b in upcoming
-    ]
-    popular_cards = [
-        ListingCard(
-            icon=r["icon"],
-            title=r["resource_name"],
-            meta=f'{r["building"]} {r["room_code"]}',
-            body=f'{round(r["hours"], 1):g} hours booked recently',
-            action=A("Find one free", href=f'/book?view=list&rtype={quote_plus(r["resource_type"])}',
-                     cls="btn btn-ghost btn-sm"),
-        )
-        for r in most_booked(3)
-    ]
-
+    admin = is_admin(session)
     blocks = [Alert(msg, kind)] if msg else []
-    if not is_admin(session):
+    if admin:
+        # What an admin needs to act on today: anything urgent, the numbers,
+        # the campus calendar, and any requests waiting. Trends live on Reports.
+        tiles, pending = _admin_overview()
+        blocks += [_needs_attention(pending), tiles, _my_calendar(session, cal)]
+        if pending:
+            blocks.append(_requests_card(pending))
+        actions = [_new_action(session), A("Reports", href="/reports", cls="btn btn-ghost")]
+    else:
         _refresh_waitlist()
         blocks += _offer_banner(offers_for(user["user_id"]))     # a slot you were waiting for is free
-
-    # A booking that can be checked into or out of right now goes at the very top.
-    for b in upcoming:
-        buttons = _attendance_buttons(b, back="/")
-        if buttons:
-            arrived = b.get("checked_in")
-            blocks.append(Div(
-                Div(Strong(f'{b["resource_name"]}, {b["start_time"]}–{b["end_time"]}'),
-                    Div(f'You checked in at {arrived}. Check out when you leave, so the time you do not use '
-                        "is freed for someone else." if arrived else
-                        f'Your booking in {b["building"]} {b["room_code"]} is ready. Check in when you arrive.',
-                        style="margin-top:2px")),
-                Div(*buttons),
-                cls="alert ok" if arrived else "alert info", id="now-card",
-                style="display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap"))
-
-    admin = is_admin(session)
-    if admin:
-        blocks += _admin_overview(days, which)
-        blocks.insert(len(blocks) - 2, _my_calendar(session, cal))   # before the charts and schedule
-        blocks.append(_blocks_card(list_blocks()[:6], hint="The next six", back="/"))
-    else:
         blocks.append(_my_calendar(session, cal))
-        if is_staff(session):
-            blocks.append(_schedule_card(bookings_on(date.today())))
-        blocks.append(Card("My upcoming bookings",
-                           DataTable(["Resource", "Date", "Time", "Purpose", "Status"], rows,
-                                     empty_msg="You have no upcoming bookings."), flush=True))
-    blocks.append(Card("Most in-demand resources",
-                        Div(*popular_cards, cls="listing-grid") if popular_cards
-                        else P("No bookings have been made yet.", cls="muted")))
-
+        blocks.append(_popular_now(session))
+        actions = [_hero_status(session), _new_action(session)]   # your next booking sits in the banner
     return Page(
-        f'Welcome, {user["first_name"]}', *blocks,
-        subtitle=("Today on campus, requests to decide and how resources are used." if admin
-                  else "Your bookings and what is in demand across campus."),
-        active="/", user=user, hero=True,
-        actions=[_new_action(session),
-                 A("Today's availability", href="/book?view=day", cls="btn btn-ghost")],
+        f'{_greeting()}, {user["first_name"]}', *blocks,
+        subtitle=_pretty_date(date.today().isoformat(), "%A %d %B"),
+        active="/", user=user, hero=True, actions=actions,
     )
 
 
@@ -699,7 +828,8 @@ def _cal_entry(b, user, staff, admin, compact=False):
                   Span(b["start_time"], cls="mc-time"),
                   Span(label if not compact else b["resource_name"], cls="mc-what"),
                   Span(who, cls="mc-who") if who and not compact else None,
-                  type="button", cls=f'mc-item s-{b["status"]}' + (" mine" if mine else ""),
+                  type="button", cls=f'mc-item s-{b["status"]}' + (" mine" if mine else "")
+                  + (" over" if _has_ended(b) else ""),
                   data_panel=f'/bookings/{b["booking_id"]}/panel?back=/',
                   title=f'{b["resource_name"]}, {b["start_time"]}–{b["end_time"]}'
                         + (f" · {b['user_name']}" if who else "")
@@ -713,24 +843,52 @@ def _cal_wait(w):
              href="/waitlist", cls="mc-item s-wait", title="Waitlist place")
 
 
+def _greeting(now=None):
+    h = (now or datetime.now()).hour
+    return "Good morning" if h < 12 else "Good afternoon" if h < 18 else "Good evening"
+
+
+def _hero_status(session):
+    """The banner line: your next booking (with Check in when it is open), or
+    what to do, plus small chips for requests, waitlist places and offers."""
+    user = current_user(session)
+    line = _next_line(session)
+    got = _together(mine=lambda: list_bookings(user_id=user["user_id"], limit=200),
+                    waits=lambda: my_waitlist(user["user_id"]))
+    pending = sum(1 for b in got["mine"] if b["status"] == "pending" and not _has_ended(b))
+    offers = sum(1 for w in got["waits"] if w["status"] == "offered")
+    waiting = len(got["waits"]) - offers
+    chips = [A(f'{pending} request{"s" if pending != 1 else ""} waiting', href="/bookings", cls="hero-chip")
+             if pending else None,
+             A(f'{offers} offer{"s" if offers != 1 else ""} to claim', href="/waitlist", cls="hero-chip hot")
+             if offers else None,
+             A(f'Waiting for {waiting} room{"s" if waiting != 1 else ""}', href="/waitlist", cls="hero-chip")
+             if waiting else None]
+    if line is None:
+        kept = [b for b in got["mine"] if b["status"] in ("confirmed", "completed", "no_show")]
+        if kept:
+            last = max(kept, key=lambda b: (b["booking_date"], b["start_time"]))
+            line = Div(Strong("Nothing coming up. "),
+                       A(f'Book {last["resource_name"]} again', href=f'/bookings/new?resource_id={last["resource_id"]}'),
+                       " or ", A("find a room", href="/book"), ".", cls="hero-next")
+        else:
+            line = Div(Strong("Nothing booked yet. "), A("Find a room", href="/book"),
+                       " to get started.", cls="hero-next")
+    return Div(line, Div(*[c for c in chips if c], cls="hero-chips") if any(chips) else None, cls="hero-status")
+
+
 def _next_line(session):
     """'Next: Study Room A in 2 h 15 min. Check-in opens 09:45' (or the admin's day)."""
     user = current_user(session)
     now = datetime.now()
     if is_admin(session):
-        today = bookings_between(now.date().isoformat(), now.date().isoformat())
-        live = sum(1 for b in today if b["status"] in ("confirmed", "completed", "no_show"))
-        waiting = len(list_pending())
-        blocks = sum(1 for b in today if b["status"] == "blocked")
-        return Div(Strong("Today: "), f"{live} booking{'s' if live != 1 else ''} · "
-                   f"{waiting} request{'s' if waiting != 1 else ''} waiting · {blocks} block{'s' if blocks != 1 else ''}",
-                   cls="mc-next")
+        return None                    # the admin's "Today on campus" tiles already say this
     clock = now.strftime("%H:%M")
     upcoming = [b for b in list_bookings(upcoming=True, user_id=user["user_id"], limit=10)
                 if b["status"] == "confirmed" and (b["booking_date"] > now.date().isoformat()
                                                    or b["end_time"] > clock)]
     if not upcoming:
-        return Div("Nothing booked yet. ", A("Book a room", href="/book"), cls="mc-next")
+        return None
     b = upcoming[0]
     start = datetime.fromisoformat(f'{b["booking_date"]}T{b["start_time"]}')
     if start <= now:
@@ -744,8 +902,12 @@ def _next_line(session):
     extra = ("" if b.get("checked_in") else
              f" Check-in opens {opens}." if start > now else " Check in now.")
     on = f' ({_pretty_date(b["booking_date"], "%a %d %b")} {b["start_time"]})' if start - now > timedelta(days=1) else ""
-    return Div(Span(cls="mc-shape sq", aria_hidden="true"), Strong(f'Next: {b["resource_name"]} '),
-               f"{when}{on}.{extra}", cls="mc-next")
+    # Check in / Check out right here when it is open (this used to be a separate card).
+    buttons = _attendance_buttons(b, back="/")
+    if b.get("checked_in") and buttons:
+        extra = f' You checked in at {b["checked_in"]}: check out when you leave, to free the time you do not use.'
+    return Div(Strong(f'Next: {b["resource_name"]} '), f"{when}{on}.{extra}", *buttons,
+               cls="hero-next" + (" ready" if buttons else ""))
 
 
 def _my_calendar(session, st):
@@ -824,7 +986,7 @@ def _my_calendar(session, st):
                 Div(*entries, cls="mc-items") if entries else Div("Free", cls="mc-free"),
                 new_link(d) if d >= today else None,
                 cls=cls))
-        body = Div(*cols, cls="mc-week")
+        body = Div(*cols, cls="mc-week" + (" campus" if admin else ""))
     else:
         cells = []
         counts = {iso: len([b for b in bs if b["status"] in ("confirmed", "completed", "no_show")])
@@ -870,16 +1032,18 @@ def _my_calendar(session, st):
             Div(*entries, cls="mc-daylist") if entries else P("Nothing on this day.", cls="muted"),
             cls="mc-dayview")
 
-    legend = Div(Span(Span(cls="mc-shape sq"), "Booked"), Span(Span(cls="mc-shape tri"), "Awaiting approval"),
-                 Span(Span(cls="mc-shape ci"), "No-show"), Span(Span(cls="mc-shape blk"), "Out of use"),
-                 *([Span(Span(cls="mc-shape ring"), "Waitlist")] if not admin else []),
+    present = {CAL_SHAPES.get(b["status"], "sq") for b in items} | ({"ring"} if waits else set())
+    keys = [("sq", "Booked"), ("tri", "Awaiting approval"), ("ci", "No-show"), ("blk", "Out of use"),
+            ("ring", "Waitlist")]
+    legend = Div(*[Span(Span(cls=f"mc-shape {k}"), label) for k, label in keys if k in present],
+                 Span("Faded: already over" if any(d < today for d in days) else None),
                  Span("Click anything for details · ← → to move"), cls="wcal-legend")
     heading = "Campus calendar" if admin else "My calendar"
     hint = ("Everything across campus" if admin else
             "Your bookings and your department's rooms" if st["dept"] else "Your bookings, requests and waitlist")
     return Div(
         Div(H3(heading), Span(hint, cls="card-hint"), cls="card-head"),
-        Div(_next_line(session), controls,
+        Div(controls,
             Div(*extras, cls="chip-row mc-extras") if extras else None,
             body, day_panel, legend, cls="card-body"),
         cls="card mycal", id="mycal", data_view=st["view"], data_dept="1" if st["dept"] else "",
@@ -899,30 +1063,6 @@ def get(req, session):
     return HTMLResponse(to_xml(_my_calendar(session, _cal_from_request(req))))
 
 
-def _my_week_card(user):
-    """This week at a glance: one small column per day with your own bookings."""
-    today = date.today()
-    monday = today - timedelta(days=today.weekday())
-    days = [monday + timedelta(days=i) for i in range(7)]
-    mine = [b for b in bookings_between(days[0].isoformat(), days[-1].isoformat())
-            if b["user_id"] == user["user_id"] and b["status"] != "blocked"]
-    cells = []
-    for d in days:
-        items = [b for b in mine if b["booking_date"] == d.isoformat()]
-        bg, fg = (None, None)
-        entries = []
-        for b in items:
-            bg, fg = BUILDING_COLOURS.get(b["building"], OTHER_COLOUR)
-            waiting = " · awaiting approval" if b["status"] == "pending" else ""
-            entries.append(A(b["resource_name"], Small(f'{b["start_time"]}–{b["end_time"]}{waiting}'),
-                             href=f"/book?view=week&week={d.isoformat()}", cls="mw-item",
-                             style=f"background:{bg};color:{fg}"))
-        cells.append(Div(B(d.strftime("%a %d")), *(entries or [Span("Free", cls="mw-none")]),
-                         cls="mw-day today" if d == today else "mw-day"))
-    return Card("My week", Div(*cells, cls="myweek"),
-                hint=A("Open the full week →", href="/book?view=week"))
-
-
 def _new_action(session):
     """The main button: admins block a resource; everyone else books one."""
     if is_admin(session):
@@ -930,78 +1070,143 @@ def _new_action(session):
     return A("+ Book a room", href="/book", cls="btn btn-primary")
 
 
-def _blocks_card(blocked, hint=None, back="/blocks"):
-    """Times an admin has taken resources out of use, each with a Remove button."""
-    rows = [Tr(Cell(b["resource_name"], f'{b["building"]} {b["room_code"]}'),
-               Cell(_pretty_date(b["booking_date"]), f'{b["start_time"]}–{b["end_time"]}'),
-               Td(b["purpose"] or "—"),
-               Td(Form(Button("Remove", cls="btn btn-ghost btn-sm"), method="post",
-                       action=f'/bookings/{b["booking_id"]}/status?to=cancelled&back={back}', style="display:inline")))
-            for b in blocked]
-    return Card("Blocked times",
-                DataTable(["Resource", "When", "Reason", ""], rows,
-                          empty_msg="No resources are blocked. Use Block a resource for maintenance, "
-                                    "exams or university events."),
-                hint=hint or "Out of use: nobody can book these times", flush=True)
-
-
 # ---------------- Resources ----------------
+ROOMS_PAGE = 25
+FEATURE_CHOICES = ["Projector", "Large screen", "Whiteboard", "Lecture capture", "Microphone", "Hearing loop",
+                   "Video-call kit", "Movable furniture", "Power sockets", "Wi-Fi", "Step-free access"]
+
+
+def _room_usage(days=30):
+    """{resource_id: (bookings, utilisation %)} for the last `days` days."""
+    out = {}
+    for u in resource_usage(days):
+        rule = rule_for(u["resource_type"])
+        open_hours = (rule.close_hour - rule.open_hour) * days
+        out[u["resource_id"]] = (u["bookings"], round(u["hours"] / open_hours * 100, 1) if open_hours else 0.0)
+    return out
+
+
+def _rooms_url(**v):
+    keep = {k: x for k, x in v.items() if x not in ("", None, "all", ROOMS_PAGE)}
+    return "/resources" + ("?" + "&".join(f"{k}={quote_plus(str(x))}" for k, x in keep.items()) if keep else "")
+
+
+def _active_switch(r, back):
+    """A small on/off switch. Turning a room off checks its future bookings first."""
+    on = r["is_active"]
+    return Form(Button(Span(cls="knob"), Span("Active" if on else "Inactive", cls="sr"),
+                       cls="switch" + (" on" if on else ""), role="switch", aria_checked="true" if on else "false",
+                       title="Make inactive" if on else "Make active",
+                       aria_label=f'{r["resource_name"]}: {"active" if on else "inactive"}. Change it.'),
+                Hidden(name="back", value=back),
+                method="post", action=f'/resources/{r["resource_id"]}/active?on={"0" if on else "1"}',
+                style="display:inline")
+
+
+def _staff_displays(session, q=""):
+    """Staff: just find a room and open its check-in code screen."""
+    rooms = [r for r in list_resources(active_only=True)
+             if not q or q.lower() in f'{r["resource_name"]} {r["building"]} {r["room_code"]}'.lower()]
+    cards = [Div(Span(r["icon"], cls="rp-icon", aria_hidden="true"),
+                 Div(Div(r["resource_name"], cls="cell-main"),
+                     Div(" · ".join(x for x in (r["building"], r.get("floor"), r["room_code"]) if x), cls="cell-sub")),
+                 A("Open display", href=f'/resources/{r["resource_id"]}/display', target="_blank",
+                   cls="btn btn-primary btn-sm", style="margin-left:auto"),
+                 cls="disp-card")
+             for r in rooms[:60]]
+    return Page(
+        "Room displays",
+        Form(Field("q", value=q, type="search", label="Find a room", placeholder="Name, building or code"),
+             Button("Search", cls="btn btn-primary"), cls="filters", method="get", action="/resources"),
+        Card(f"{len(rooms)} room{'s' if len(rooms) != 1 else ''}", Div(*cards, cls="disp-grid") if cards
+             else P("No rooms match.", cls="muted"),
+             hint="Open one on the screen by the room. It shows the check-in code, and never who booked it."
+             + (" Showing the first 60: search to narrow it down." if len(rooms) > 60 else "")),
+        subtitle="The check-in code screen for each room.", active="/resources", user=current_user(session))
+
+
 @rt("/resources")
-def get(session, msg: str = "", kind: str = "info", rtype: str = ""):
-    # Students find rooms on Book a room; this list is for staff (room
-    # displays) and admins (adding, editing and removing rooms).
+def get(session, msg: str = "", kind: str = "info", rtype: str = "", q: str = "", building: str = "",
+        status: str = "", sort: str = "", unused: str = "", limit: str = ""):
+    # Students find rooms on Book a room. Staff get the room displays;
+    # admins get the full list to add, edit and close rooms.
     if not is_staff(session):
         return RedirectResponse("/book?view=list" + (f"&rtype={quote_plus(rtype)}" if rtype else ""), status_code=303)
+    if not is_admin(session):
+        return _staff_displays(session, q.strip()[:60])
     user = current_user(session)
-    admin = is_admin(session)
-    staff = is_staff(session)
     types = type_names()
-    unknown_type = bool(rtype) and rtype not in types
-    if unknown_type:
-        rtype = ""
-    resources = list_resources(rtype=rtype)
+    rtype = rtype if rtype in types else ""
+    status = status if status in ("active", "inactive", "all") else "all"
+    sort = sort if sort in ("name", "least", "most") else "name"
+    q = q.strip()[:60]
+    size = parse_int(limit, default=ROOMS_PAGE, min_val=1, max_val=500)
+    got = _together(rooms=lambda: list_resources(rtype=rtype), usage=_room_usage)
+    usage, every = got["usage"], got["rooms"]
+    buildings = sorted({r["building"] for r in every if r["building"]})
+    rooms = [r for r in every
+             if (not building or r["building"] == building)
+             and (status == "all" or r["is_active"] == (status == "active"))
+             and (not unused or usage.get(r["resource_id"], (0, 0))[0] == 0)
+             and (not q or q.lower() in f'{r["resource_name"]} {r["building"]} {r["room_code"]} '
+                                        f'{r.get("features") or ""}'.lower())]
+    if sort == "least":
+        rooms.sort(key=lambda r: (usage.get(r["resource_id"], (0, 0))[0], r["resource_name"]))
+    elif sort == "most":
+        rooms.sort(key=lambda r: (-usage.get(r["resource_id"], (0, 0))[0], r["resource_name"]))
+    here = _rooms_url(q=q, rtype=rtype, building=building, status=status, sort=sort, unused=unused,
+                      limit=size if size != ROOMS_PAGE else "")
 
     def row(r):
-        cells = [
-            Td(Div(f'{r["icon"]} {r["resource_name"]}', cls="cell-main"),
-               Div(" · ".join(x for x in (r["building"], r.get("floor")) if x), cls="cell-sub"),
-               _info_button(r, cls="btn btn-ghost btn-sm info-btn")),
-            Td(r["resource_type"]), Td(r["room_code"]), Td(r["capacity"]),
-            Cell(r["department"] or "—", "open to everyone" if not outside_department(None, r["department"])
-                 else "others need admin approval"),
-            Td(rule_for(r["resource_type"]).summary, cls="cell-sub", style="white-space:nowrap"),
-            Td(Span("Active", cls="badge confirmed") if r["is_active"] else Span("Inactive", cls="badge inactive")),
-        ]
-        display = A("Display", href=f'/resources/{r["resource_id"]}/display', cls="btn btn-ghost btn-sm",
-                    target="_blank", title="Open the check-in code screen for this room")
-        if admin:
-            cells.append(Td(Div(
-                display,
-                A("Edit", href=f'/resources/{r["resource_id"]}/edit', cls="btn btn-ghost btn-sm"),
-                Form(Button("Delete", cls="btn btn-danger btn-sm"),
-                     method="post", action=f'/resources/{r["resource_id"]}/delete', style="display:inline"),
-                cls="row-actions")))
-        elif staff:
-            cells.append(Td(display))
-        return Tr(*cells)
+        n, rate = usage.get(r["resource_id"], (0, 0.0))
+        open_to_all = not outside_department(None, r["department"])
+        return Tr(
+            Td(Div(Span(r["icon"], cls="rp-icon", aria_hidden="true"),
+                   Div(Div(r["resource_name"], cls="cell-main"),
+                       Div(" · ".join(x for x in (r["building"], r.get("floor"), r["room_code"]) if x), cls="cell-sub")),
+                   cls="day-room")),
+            Td(r["resource_type"], cls="cell-sub"),
+            Td(r["capacity"]),
+            Td(Div(r["department"] or "—", cls="cell-main"),
+               Span("open to all", cls="badge confirmed tag") if open_to_all and r["department"] else None),
+            Td(Div(f'{n} booking{"s" if n != 1 else ""}', cls="cell-main"),
+               Div(f"{rate:g}% used", cls="cell-sub") if n else Div("unused", cls="cell-sub warn-text")),
+            Td(_active_switch(r, here)),
+            Td(Div(_info_button(r, label="Info"),
+                   A("Edit", href=f'/resources/{r["resource_id"]}/edit', cls="btn btn-ghost btn-sm"),
+                   cls="row-actions", style="justify-content:flex-end;flex-wrap:nowrap")))
 
-    headers = (["Resource", "Type", "Room", "Capacity", "Department", "Booking rules", "Status"]
-               + (["Actions"] if staff else []))
-    rows = [row(r) for r in resources]
-
-    blocks = [Alert(msg, kind)] if msg else []
-    if unknown_type:
-        blocks.append(Alert("Unknown resource type ignored; showing all types.", "warn"))
-    blocks.append(Form(SelectField("rtype", types, value=rtype, blank="All types", label="Resource type"),
-                        Button("Filter", cls="btn btn-ghost"),
-                        cls="filters", method="get", action="/resources"))
-    blocks.append(Card("All resources", DataTable(headers, rows, empty_msg="No resources match that filter."), flush=True))
-
+    shown = rooms[:size]
+    filters = Form(
+        Div(Field("q", value=q, type="search", label="Search", placeholder="Name, code, building or feature"),
+            SelectField("building", buildings, value=building, blank="All buildings", label="Building"),
+            SelectField("rtype", types, value=rtype, blank="All types", label="Type"),
+            SelectField("status", [("all", "Active and inactive"), ("active", "Active"), ("inactive", "Inactive")],
+                        value=status, label="Status"),
+            SelectField("sort", [("name", "Name"), ("least", "Least used first"), ("most", "Most used first")],
+                        value=sort, label="Sort"),
+            Div(Label(Input(type="checkbox", name="unused", value="1", checked=bool(unused)),
+                      " Unused in 30 days", cls="rp-toggle"),
+                Button("Filter", cls="btn btn-primary"),
+                A("Clear", href="/resources", cls="btn btn-ghost") if here != "/resources" else None,
+                cls="book-actions", style="margin:0"),
+            cls="book-bar rooms"),
+        method="get", action="/resources", cls="card book-card")
+    unused_n = sum(1 for r in every if r["is_active"] and usage.get(r["resource_id"], (0, 0))[0] == 0)
     return Page(
-        "Rooms", *blocks,
-        subtitle="Browse all bookable resources on campus.",
+        "Rooms", *([Alert(msg, kind)] if msg else []), filters,
+        Card(f"{len(rooms)} room{'s' if len(rooms) != 1 else ''}" + (" (filtered)" if len(rooms) != len(every) else ""),
+             DataTable(["Room", "Type", "Seats", "Department", "Last 30 days", "Active", ""],
+                       [row(r) for r in shown], empty_msg="No rooms match. Try fewer filters."),
+             A(f"Show {min(ROOMS_PAGE, len(rooms) - len(shown))} more",
+               href=_rooms_url(q=q, rtype=rtype, building=building, status=status, sort=sort, unused=unused,
+                               limit=size + ROOMS_PAGE),
+               cls="rp-more", style="display:block;width:auto;text-align:center;text-decoration:none;margin:12px 16px")
+             if len(rooms) > len(shown) else None,
+             hint=f"{unused_n} active room{'s' if unused_n != 1 else ''} unused in the last 30 days", flush=True),
+        subtitle="Every bookable room and piece of equipment: add, edit, or take one out of use.",
         active="/resources", user=user,
-        actions=[A("+ Add resource", href="/resources/new", cls="btn btn-primary")] if admin else None,
+        actions=[A("+ Add a room", href="/resources/new", cls="btn btn-primary")],
     )
 
 
@@ -1034,14 +1239,20 @@ def _room_info(r, session):
         book = A("Request this room" if needs_ok else "Book this room",
                  href=f'/bookings/new?resource_id={r["resource_id"]}', cls="btn btn-primary")
     where = " · ".join(x for x in (r["building"], r.get("floor"), r["room_code"]) if x)
+    if admin or not r.get("department"):
+        dept = (r.get("department") or "—") + ("" if not r.get("department") else
+                (" · open to everyone" if not outside_department(None, r.get("department"))
+                 else " · others need approval"))
+    else:
+        dept = f'{r["department"]} · ' + ("you would need an admin's approval" if needs_ok else "open to you")
     facts = [
-        ("Type", f'{r["icon"]} {r["resource_type"]}'),
+        ("Type", r["resource_type"]),
         ("Capacity", f'{r["capacity"]} {"person" if r["capacity"] == 1 else "people"}'),
         ("Where", where or "—"),
-        ("Department", (r.get("department") or "—") + (" (open to everyone)" if not outside_department(None, r.get("department"))
-                                                     else " (others need admin approval)")),
+        ("Department", dept),
         ("Booking rules", rule.summary),
-        ("Access", "Step-free access" if step_free else "Check access before you go"),
+        ("Access", "Step-free access" if step_free else
+         "No step-free access listed: ask the Library help desk before you go"),
     ]
     today_rows = [Li(Span(f'{s["start_time"]}–{s["end_time"]}', cls="ri-time"),
                      f'Out of use: {s["purpose"]}' if s.get("blocked") else (s["user_name"] if staff else "Booked"))
@@ -1051,8 +1262,10 @@ def _room_info(r, session):
             Div(H2(r["resource_name"]), Div(where, cls="ri-where")),
             Button("×", type="button", cls="ri-close", aria_label="Close room information"),
             cls="ri-head"),
-        Div(Span("In use now" if busy_now else "Free now", cls="badge " + ("cancelled" if busy_now else "confirmed")),
-            Span("Inactive", cls="badge inactive") if not r["is_active"] else None, cls="ri-status"),
+        Div(Span("Inactive", cls="badge inactive") if not r["is_active"] else
+            Span(_next_free(slots, rule), cls="badge confirmed") if not busy_now else
+            Span("In use now", cls="badge cancelled"),
+            Span(_next_free(slots, rule), cls="ri-next") if r["is_active"] and busy_now else None, cls="ri-status"),
         P(r.get("notes") or "", cls="ri-notes") if r.get("notes") else None,
         Dl(*[x for k, v in facts for x in (Dt(k), Dd(v))], cls="ri-facts"),
         Div(H3("Equipment and features"),
@@ -1064,16 +1277,47 @@ def _room_info(r, session):
         Div(book,
             A("Week view", href=f'/book?view=week&rid={r["resource_id"]}', cls="btn btn-ghost"),
             cls="ri-actions"),
-        Div(H3("Where it is"),
-            Div(Iframe(src=MAZEMAP_URL, title=f'Campus map around {r["building"]}', loading="lazy",
-                       referrerpolicy="no-referrer", allow="fullscreen"),
-                cls="ri-mapframe"),
-            A(_icon_map(), "View on campus map", href=MAZEMAP_URL, target="_blank", rel="noopener noreferrer",
-              cls="btn btn-ghost ri-map"),
-            P(f'Look for {r["building"]} on the map. The full map opens in a new tab.', cls="ri-foot"),
-            cls="ri-section"),
-        cls="ri",
+        _map_section(r, r.get("floor") or ""),
+        cls="ri", data_title=r["resource_name"],
     )
+
+
+def _map_section(r_or_b, floor=""):
+    """Where it is: the building and floor, a link to the campus map, and the
+    live map itself only when asked for (it is heavy, and opens on a world view)."""
+    building = r_or_b.get("building") or ""
+    return Div(H3("Where it is"),
+               P(" · ".join(x for x in (building, floor, r_or_b.get("room_code")) if x), cls="ri-where"),
+               Div(A(_icon_map(), "Open campus map", href=MAZEMAP_URL, target="_blank", rel="noopener noreferrer",
+                     cls="btn btn-ghost ri-map"),
+                   Button("Show map here", type="button", cls="btn btn-ghost", data_map=MAZEMAP_URL,
+                          data_map_title=f"Campus map around {building}"),
+                   cls="ri-actions"),
+               Div(cls="ri-mapframe", hidden=True),
+               P(f"Look for {building} on the map. The full map opens in a new tab.", cls="ri-foot"),
+               cls="ri-section")
+
+
+def _next_free(slots, rule, now=None):
+    """'Free now until 14:00', 'In use until 15:30, then free until 18:00', or None."""
+    now = now or datetime.now()
+    clock = now.strftime("%H:%M")
+    close = "24:00" if rule.close_hour >= 24 else f"{rule.close_hour:02d}:00"
+    opens = f"{rule.open_hour:02d}:00"
+    if clock >= close:
+        return "Closed for the rest of today"
+    end = lambda s: "24:00" if s["end_time"] == "00:00" else s["end_time"]
+    busy = sorted(slots, key=lambda s: s["start_time"])
+    t = max(clock, opens)
+    for s in busy:                      # walk forward through anything running at t
+        if s["start_time"] <= t < end(s):
+            t = end(s)
+    nxt = next((s["start_time"] for s in busy if s["start_time"] > t), close)
+    if t >= close:
+        return "Booked for the rest of today"
+    if t == max(clock, opens) and clock >= opens:
+        return f"Free now until {nxt}" if nxt != "24:00" else "Free for the rest of today"
+    return f"Next free: {t}–{nxt}"
 
 
 def _icon_map():
@@ -1096,17 +1340,37 @@ def _info_button(r, label="More info", cls="btn btn-ghost btn-sm"):
                   aria_label=f'More information about {r["resource_name"]}')
 
 
-def _resource_form(r=None, action="/resources/new"):
-    g = (lambda k, d="": r[k]) if r else (lambda k, d="": d)
+CLOSED_NOTE = "Room closed by an admin"
+
+
+def _resource_form(r=None, action="/resources/new", v=None):
+    """Add or edit a room. v: values typed in, kept when the form comes back with a message."""
+    v = v or {}
+    g = lambda k, d="": v.get(k, r[k] if r and r.get(k) is not None else d)
+    feats = [f.strip() for f in (g("features") or "").split(",") if f.strip()]
+    others = ", ".join(f for f in feats if f not in FEATURE_CHOICES)
+    depts = list_departments()
     return Form(
         Div(
-            Field("resource_name", value=g("resource_name")),
-            SelectField("resource_type", type_names(), value=g("resource_type")),
-            Field("building", value=g("building")),
-            Field("room_code", value=g("room_code")),
-            Field("capacity", value=g("capacity", 1), type="number", min=1, max=MAX_CAPACITY),
-            SelectField("is_active", [("1", "Active"), ("0", "Inactive")],
-                        value="1" if g("is_active", True) else "0", label="Status"),
+            Field("resource_name", value=g("resource_name"), label="Name", required=True, maxlength=str(MAX_NAME)),
+            SelectField("resource_type", type_names(), value=g("resource_type"), label="Type"),
+            Field("capacity", value=g("capacity", 1), type="number", min=1, max=MAX_CAPACITY, label="Seats",
+                  help_text="1 for a piece of equipment"),
+            SelectField("department_id", [(str(d["department_id"]), d["name"]) for d in depts],
+                        value=str(g("department_id") or ""), blank="No owner (open to everyone)", label="Department",
+                        ),
+            Field("building", value=g("building"), label="Building"),
+            Field("floor", value=g("floor"), label="Floor", placeholder="e.g. Ground floor"),
+            Field("room_code", value=g("room_code"), label="Room code", placeholder="e.g. OC1.05"),
+            SelectField("is_active", [("1", "Active"), ("0", "Inactive (cannot be booked)")],
+                        value="1" if str(g("is_active", True)) in ("True", "1") else "0", label="Status"),
+            Div(Label("Features", _for="features-other"),
+                Div(*[Label(Input(type="checkbox", name="feature", value=f, checked=f in feats), " " + f,
+                            cls="rp-toggle") for f in FEATURE_CHOICES], cls="feature-grid"),
+                Input(name="features_other", id="features-other", value=others,
+                      placeholder="Anything else, separated by commas (e.g. PCs x30, 3D printer)"),
+                Div("Step-free access is what the Book a room filter uses.", cls="help"),
+                cls="field", style="grid-column:1/-1"),
             TextArea_("notes", value=g("notes")),
             cls="form-grid",
         ),
@@ -1116,59 +1380,151 @@ def _resource_form(r=None, action="/resources/new"):
     )
 
 
+def _read_room_form(f):
+    """The room form's fields, tidied, plus any error."""
+    v = {k: (f.get(k) or "").strip() for k in ("resource_name", "resource_type", "capacity", "building", "floor",
+                                               "room_code", "notes", "is_active", "department_id")}
+    feats = [x for x in f.getlist("feature") if x in FEATURE_CHOICES]
+    feats += [x.strip() for x in (f.get("features_other") or "").split(",") if x.strip()]
+    v["features"] = ", ".join(dict.fromkeys(feats))[:400]
+    dept = parse_int(v["department_id"])
+    v["department_id"] = dept if dept and any(d["department_id"] == dept for d in list_departments()) else None
+    err = resource_error(v["resource_name"], v["resource_type"], v["capacity"], v["is_active"] or "1", type_names())
+    return v, err
+
+
+def _close_review(session, r, stranded, confirm_action, extra_hidden=()):
+    """Closing a room with bookings still to come: show who, then confirm."""
+    rows = [Tr(Td(_pretty_date(b["booking_date"], "%a %d %b")), Td(f'{b["start_time"]}–{b["end_time"]}'),
+               Cell(b["user_name"], b["university_id"]), Td(StatusBadge(b["status"]))) for b in stranded]
+    return Page(
+        f'Close {r["resource_name"]}',
+        Card(f"This cancels {len(stranded)} booking{'s' if len(stranded) != 1 else ''}",
+             P(f'Nobody can book {r["resource_name"]} while it is inactive. These bookings and requests are still to '
+               f"come: they will be cancelled, and each person sees why: “{CLOSED_NOTE}”.", cls="muted"),
+             DataTable(["Date", "Time", "Booked by", "Status"], rows),
+             Form(*extra_hidden, Hidden(name="confirm", value="1"),
+                  Button(f"Close the room and cancel {len(stranded)}", cls="btn btn-danger"),
+                  A("Keep it open", href=f'/resources/{r["resource_id"]}/edit', cls="btn btn-ghost",
+                    style="margin-left:8px"),
+                  method="post", action=confirm_action, style="margin-top:16px"),
+             hint="Nothing has changed yet"),
+        subtitle="Check who is affected before you confirm.", active="/resources", user=current_user(session))
+
+
+def _cancel_stranded(session, stranded):
+    me = current_user(session)["user_id"]
+    for b in stranded:
+        confirmed = b["status"] == "confirmed"
+        set_booking_status(b["booking_id"], "cancelled" if confirmed else "declined", note=CLOSED_NOTE)
+        log_activity(me, "booking.cancelled" if confirmed else "request.declined",
+                     _what(b) + " · room closed", booking_id=b["booking_id"])
+
+
 @rt("/resources/new")
 def get(session):
     guard = admin_only(session, "/resources")
     if guard:
         return guard
-    return Page("New resource", Card("Add a new bookable item", _resource_form()),
+    return Page("Add a room", Card("Room details", _resource_form()),
                 active="/resources", user=current_user(session))
 
 
 @rt("/resources/new")
-def post(session, resource_name: str = "", resource_type: str = "", capacity: str = "1",
-         building: str = "", room_code: str = "", notes: str = "", is_active: str = "1"):
+async def post(req, session):
     guard = admin_only(session, "/resources")
     if guard:
         return guard
-    err = resource_error(resource_name, resource_type, capacity, is_active, type_names())
+    v, err = _read_room_form(await req.form())
     if err:
-        return go("/resources", err, "error")
-    create_resource(resource_name.strip(), resource_type, building.strip(), room_code.strip(),
-                     int(capacity), notes.strip(), is_active == "1")
-    log_activity(current_user(session)["user_id"], "resource.created", f"{resource_name.strip()} ({resource_type})")
-    return go("/resources", "Resource created.")
+        return Page("Add a room", Alert(err, "error"), Card("Room details", _resource_form(v=v)),
+                    active="/resources", user=current_user(session))
+    create_resource(v["resource_name"], v["resource_type"], v["building"], v["room_code"], int(v["capacity"]),
+                    v["notes"], v["is_active"] != "0", department_id=v["department_id"], floor=v["floor"],
+                    features=v["features"])
+    log_activity(current_user(session)["user_id"], "resource.created", f'{v["resource_name"]} ({v["resource_type"]})')
+    return go("/resources", f'{v["resource_name"]} added.', "ok")
 
 
 @rt("/resources/{rid}/edit")
-def get(rid: int, session):
+def get(rid: int, session, msg: str = "", kind: str = "error"):
     guard = admin_only(session, "/resources")
     if guard:
         return guard
     r = get_resource(rid)
     if not r:
-        return go("/resources", "Resource not found.", "error")
-    return Page(f'Edit "{r["resource_name"]}"', Card("Update details", _resource_form(r, f"/resources/{rid}/edit")),
+        return go("/resources", "Room not found.", "error")
+    danger = Card("Remove this room",
+                  P("Deleting removes it for good, and only works for a room that has never been booked. "
+                    "To stop bookings but keep its history, make it inactive instead.", cls="muted"),
+                  Div(A("Open its check-in display", href=f"/resources/{rid}/display", target="_blank",
+                        cls="btn btn-ghost btn-sm"),
+                      Form(Button("Delete room", cls="btn btn-danger btn-sm"), method="post",
+                           action=f"/resources/{rid}/delete", style="display:inline",
+                           onsubmit=f"return confirm('Delete {r['resource_name'].replace(chr(39), chr(8217))} "
+                                    "for good? This cannot be undone.')"),
+                      cls="row-actions"))
+    return Page(f'Edit {r["resource_name"]}', *([Alert(msg, kind)] if msg else []),
+                Card("Room details", _resource_form(r, f"/resources/{rid}/edit")), danger,
                 active="/resources", user=current_user(session))
 
 
 @rt("/resources/{rid}/edit")
-def post(rid: int, session, resource_name: str = "", resource_type: str = "", capacity: str = "1",
-         building: str = "", room_code: str = "", notes: str = "", is_active: str = "1"):
+async def post(rid: int, req, session):
     guard = admin_only(session, "/resources")
     if guard:
         return guard
-    if not get_resource(rid):
-        return go("/resources", "Resource not found.", "error")
-    err = resource_error(resource_name, resource_type, capacity, is_active, type_names())
+    r = get_resource(rid)
+    if not r:
+        return go("/resources", "Room not found.", "error")
+    f = await req.form()
+    v, err = _read_room_form(f)
     if err:
-        return go("/resources", err, "error")
-    update_resource(rid, resource_name.strip(), resource_type, building.strip(), room_code.strip(),
-                     int(capacity), notes.strip(), is_active == "1")
+        return Page(f'Edit {r["resource_name"]}', Alert(err, "error"),
+                    Card("Room details", _resource_form(r, f"/resources/{rid}/edit", v=v)),
+                    active="/resources", user=current_user(session))
+    closing = r["is_active"] and v["is_active"] == "0"
+    stranded = future_bookings_for(rid) if closing else []
+    if stranded and f.get("confirm") != "1":
+        keep = [Hidden(name=k, value=str(v[k] if v[k] is not None else "")) for k in
+                ("resource_name", "resource_type", "capacity", "building", "floor", "room_code", "notes",
+                 "is_active", "department_id")]
+        keep += [Hidden(name="features_other", value=v["features"])]
+        return _close_review(session, r, stranded, f"/resources/{rid}/edit", keep)
+    _cancel_stranded(session, stranded)
+    update_resource(rid, v["resource_name"], v["resource_type"], v["building"], v["room_code"], int(v["capacity"]),
+                    v["notes"], v["is_active"] != "0", department_id=v["department_id"], floor=v["floor"],
+                    features=v["features"])
     log_activity(current_user(session)["user_id"], "resource.updated",
-                 f"{resource_name.strip()} ({resource_type}, {'active' if is_active == '1' else 'inactive'})",
-                 resource_id=rid)
-    return go("/resources", "Resource updated.")
+                 f'{v["resource_name"]} ({v["resource_type"]}, {"active" if v["is_active"] != "0" else "inactive"})'
+                 + (f" · {len(stranded)} bookings cancelled" if stranded else ""), resource_id=rid)
+    return go("/resources", f'{v["resource_name"]} saved.'
+              + (f" {len(stranded)} booking{'s' if len(stranded) != 1 else ''} cancelled; the people affected can see why."
+                 if stranded else ""), "ok")
+
+
+@rt("/resources/{rid}/active")
+def post(rid: int, session, on: str = "1", back: str = "/resources", confirm: str = ""):
+    """The on/off switch on the room list."""
+    guard = admin_only(session, "/resources")
+    if guard:
+        return guard
+    back = _back(back) if back.startswith("/resources") else "/resources"
+    r = get_resource(rid)
+    if not r:
+        return go(back, "Room not found.", "error")
+    turning_on = on == "1"
+    stranded = [] if turning_on else future_bookings_for(rid)
+    if stranded and confirm != "1":
+        return _close_review(session, r, stranded, f"/resources/{rid}/active?on=0",
+                             [Hidden(name="back", value=back)])
+    _cancel_stranded(session, stranded)
+    set_resource_active(rid, turning_on)
+    log_activity(current_user(session)["user_id"], "resource.updated",
+                 f'{r["resource_name"]} ({"active" if turning_on else "inactive"})'
+                 + (f" · {len(stranded)} bookings cancelled" if stranded else ""), resource_id=rid)
+    return go(back, f'{r["resource_name"]} is {"active and can be booked" if turning_on else "inactive"}.'
+              + (f" {len(stranded)} booking{'s' if len(stranded) != 1 else ''} cancelled." if stranded else ""), "ok")
 
 
 @rt("/resources/{rid}/delete")
@@ -1176,84 +1532,196 @@ def post(rid: int, session):
     guard = admin_only(session, "/resources")
     if guard:
         return guard
-    if not get_resource(rid):
-        return go("/resources", "Resource not found.", "error")
+    r = get_resource(rid)
+    if not r:
+        return go("/resources", "Room not found.", "error")
     if not delete_resource(rid):
-        return go("/resources",
-                  "This resource has bookings, so it cannot be deleted. Edit it and set it to Inactive instead.",
-                  "error")
-    log_activity(current_user(session)["user_id"], "resource.deleted", f"Resource #{rid}", resource_id=rid)
-    return go("/resources", "Resource deleted.")
+        # It has bookings: offer the safe alternative in the same place.
+        return Page(f'Delete {r["resource_name"]}',
+                    Card("This room cannot be deleted",
+                         P(f'{r["resource_name"]} has bookings in its history, which reports and the activity log rely '
+                           "on. Make it inactive instead: nobody can book it, and its history stays.", cls="muted"),
+                         Form(Hidden(name="back", value="/resources"),
+                              Button("Make it inactive instead", cls="btn btn-primary"),
+                              A("Back to the room", href=f"/resources/{rid}/edit", cls="btn btn-ghost",
+                                style="margin-left:8px"),
+                              method="post", action=f"/resources/{rid}/active?on=0")),
+                    active="/resources", user=current_user(session))
+    log_activity(current_user(session)["user_id"], "resource.deleted", f'{r["resource_name"]}', resource_id=rid)
+    return go("/resources", f'{r["resource_name"]} deleted.', "ok")
 
 
 # ---------------- Bookings ----------------
+HISTORY_PAGE = 15
+BOOKING_STATUSES = [("confirmed", "Confirmed"), ("pending", "Awaiting approval"), ("completed", "Completed"),
+                    ("no_show", "No show"), ("cancelled", "Cancelled"), ("declined", "Declined")]
+
+
+def _has_ended(b, now=None):
+    now = now or datetime.now()
+    today = now.date().isoformat()
+    end = "24:00" if b["end_time"] == "00:00" else b["end_time"]
+    return b["booking_date"] < today or (b["booking_date"] == today and end <= now.strftime("%H:%M"))
+
+
+def _is_now(b, now=None):
+    now = now or datetime.now()
+    clock = now.strftime("%H:%M")
+    end = "24:00" if b["end_time"] == "00:00" else b["end_time"]
+    return b["booking_date"] == now.date().isoformat() and b["start_time"] <= clock < end
+
+
+def _status_badge(b):
+    """The status as people should read it: a confirmed booking whose time
+    has passed without a check-out is over, not still 'Confirmed'."""
+    if b["status"] == "confirmed" and _has_ended(b):
+        return Span("Ended" if b.get("checked_in") else "Ended · no check-in", cls="badge completed")
+    return StatusBadge(b["status"])
+
+
+def _day_label(d):
+    """'Today', 'Tomorrow', 'Yesterday', or the date."""
+    day = parse_date(d)
+    gap = (day - date.today()).days if day else None
+    return {0: "Today", 1: "Tomorrow", -1: "Yesterday"}.get(gap) or _pretty_date(d, "%a %d %b")
+
+
+def _booking_cell(b, now_badge=False):
+    """The room, where it is, and the purpose underneath (when there is one)."""
+    return Td(Div(b["resource_name"], Span("Now", cls="badge now") if now_badge else None, cls="cell-main"),
+              Div(f'{b["building"]} {b["room_code"]}'.strip(), cls="cell-sub"),
+              Div(b["purpose"], cls="cell-sub cell-purpose") if b.get("purpose") else None)
+
+
+def _main_action(b, user, admin):
+    """The one action worth a button on the row; the side panel has the rest."""
+    mine = b["user_id"] == user["user_id"]
+    if b["status"] == "pending":
+        return _post_button(b, "cancelled", "Withdraw", "btn-danger") if mine else None
+    if b["status"] != "confirmed":
+        return None
+    if mine:
+        attend = _attendance_buttons(b)
+        if attend:
+            return attend[0]
+    if (mine or admin) and not b.get("checked_in"):
+        return _post_button(b, "cancelled", "Cancel", "btn-danger")
+    return None
+
+
+def _post_button(b, to, label, style):
+    return Form(Button(label, cls=f"btn {style} btn-sm"), method="post",
+                action=f'/bookings/{b["booking_id"]}/status?to={to}', style="display:inline")
+
+
+def _book_again_link(b):
+    return A("Book again", href=f'/bookings/new?resource_id={b["resource_id"]}', cls="btn btn-ghost btn-sm")
+
+
 @rt("/bookings")
-def get(session, msg: str = "", kind: str = "info"):
+def get(session, msg: str = "", kind: str = "info", who: str = "", q: str = "", status: str = "",
+        d: str = "", limit: str = ""):
     _sweep_no_shows()
     user = current_user(session)
-    staff = is_staff(session)
-    admin = is_admin(session)
-    # Staff and admins see every booking; students see only their own.
-    # Only an admin can act on someone else's booking.
-    only_user = None if staff else user["user_id"]
-    upcoming = list_bookings(upcoming=True, user_id=only_user)
-    history = list_bookings(upcoming=False, user_id=only_user, limit=15)
+    staff, admin = is_staff(session), is_admin(session)
+    # Students see their own bookings. Staff choose: their own (the default)
+    # or everyone's, read only. Admins see everyone's, and can act on them.
+    everyone = admin or (staff and who == "everyone")
+    only_user = None if everyone else user["user_id"]
+    status = status if status in dict(BOOKING_STATUSES) else ""
+    q, day = q.strip()[:60], (d if parse_date(d) else "")
+    limit = parse_int(limit, default=HISTORY_PAGE, max_val=300)
+    filters = dict(search=q if everyone else "", status=status if everyone else "", on_date=day if everyone else None,
+                   skip_blocked=True)
+    got = _together(upcoming=lambda: list_bookings(upcoming=True, user_id=only_user, **filters),
+                    history=lambda: list_bookings(upcoming=False, user_id=only_user, limit=limit + 1, **filters))
+    # Finished earlier today but never checked out: that is history now.
+    upcoming = [b for b in got["upcoming"] if not _has_ended(b)]
+    ended = [b for b in got["upcoming"] if _has_ended(b)][::-1]
+    history = ended + got["history"]
+    more = len(history) > limit
+    history = history[:limit]
+    here = "/bookings" + (f"?who=everyone" if everyone and not admin else "")
 
-    def row(b, show_actions):
-        cells = [
-            Cell(b["resource_name"], f'{b["building"]} {b["room_code"]}'),
-            Td(_pretty_date(b["booking_date"])),
-            Td(f'{b["start_time"]}–{b["end_time"]}'),
-        ]
-        if staff:
+    def row(b, upcoming_row):
+        mine = b["user_id"] == user["user_id"]
+        now = upcoming_row and _is_now(b)
+        cells = [_booking_cell(b, now_badge=now),
+                 Td(_day_label(b["booking_date"]) if upcoming_row else _pretty_date(b["booking_date"], "%a %d %b")),
+                 Td(f'{b["start_time"]}–{b["end_time"]}')]
+        if everyone:
             cells.append(Cell(b["user_name"], b["university_id"]))
-        attended = _attendance(b)
-        cells += [Td(b["purpose"] or "—"),
-                  Td(StatusBadge(b["status"]), Div(attended, cls="cell-sub", style="margin-top:4px") if attended else None)]
-        if show_actions:
-            pending = b["status"] == "pending"
-            mine = b["user_id"] == user["user_id"]
-            buttons = _attendance_buttons(b) if (mine or admin) else []
-            if _can_edit(b, user, admin):
-                buttons.insert(0, A("Edit", href=f'/bookings/{b["booking_id"]}/edit', cls="btn btn-ghost btn-sm"))
-            # Once someone has checked in, they finish by checking out rather than cancelling.
-            if (mine or admin) and not b.get("checked_in"):
-                buttons.append(act(b, "cancelled", "Withdraw" if pending and mine else "Cancel", "btn-danger"))
-            if admin and not pending:
-                buttons.append(act(b, "completed", "Complete", "btn-ghost"))
-            if admin and _started_unchecked(b):
-                buttons.append(Form(Button("No-show", cls="btn btn-danger btn-sm"), method="post",
-                                    action=f'/bookings/{b["booking_id"]}/noshow', style="display:inline"))
-            cells.append(Td(Div(*buttons, cls="row-actions") if buttons else Span("—", cls="muted")))
-        return Tr(*cells)
+        attended = _attendance(b) or (f'Reason: {b["decision_note"]}' if b.get("decision_note")
+                                      and b["status"] in ("declined", "cancelled") else None)
+        cells.append(Td(_status_badge(b), Div(attended, cls="cell-sub", style="margin-top:4px") if attended else None))
+        if upcoming_row:
+            action = _main_action(b, user, admin)
+        else:
+            action = (_book_again_link(b) if mine and not admin and b["status"] in ("completed", "confirmed", "no_show")
+                      else None)
+        cells.append(Td(Div(action, cls="row-actions", style="justify-content:flex-end") if action else None))
+        return Tr(*cells, cls="row-link" + (" now-row" if now else ""), tabindex="0",
+                  data_panel=f'/bookings/{b["booking_id"]}/panel?back={quote_plus(here)}',
+                  title="Open the details")
 
-    def act(b, to, label, style):
-        return Form(Button(label, cls=f"btn {style} btn-sm"), method="post",
-                    action=f'/bookings/{b["booking_id"]}/status?to={to}', style="display:inline")
+    def with_months(bookings):
+        """History rows, with a heading row whenever the month changes."""
+        out, last = [], None
+        width = 5 + (1 if everyone else 0)
+        for b in bookings:
+            month = b["booking_date"][:7]
+            if month != last:
+                out.append(Tr(Td(_pretty_date(b["booking_date"], "%B %Y"), colspan=str(width)), cls="month-row"))
+                last = month
+            out.append(row(b, False))
+        return out
 
-    base = ["Resource", "Date", "Time"] + (["Booked by"] if staff else []) + ["Purpose", "Status"]
-
+    base = ["Booking", "Date", "Time"] + (["Booked by"] if everyone else []) + ["Status", ""]
     blocks = [Alert(msg, kind)] if msg else []
+    if staff and not admin:
+        blocks.append(Div(A("Mine", href="/bookings", aria_current="true" if not everyone else None),
+                          A("Everyone", href="/bookings?who=everyone", aria_current="true" if everyone else None),
+                          cls="cal-toggle", role="group", aria_label="Whose bookings"))
+    if everyone:
+        blocks.append(Div(Form(
+            Hidden(name="who", value="everyone") if not admin else None,
+            Div(Field("q", value=q, type="search", label="Search", placeholder="Person, ID, room or code"),
+                Field("d", value=day, type="date", label="Date"),
+                SelectField("status", BOOKING_STATUSES, value=status, blank="Any status", label="Status"),
+                Div(Button("Filter", cls="btn btn-primary"),
+                    A("Clear", href=here, cls="btn btn-ghost") if (q or day or status) else None,
+                    cls="book-actions", style="margin:0"),
+                cls="bk-filters"),
+            method="get", action="/bookings"), cls="card book-card"))
+    waiting = [b for b in upcoming if b["status"] == "pending"]
+    upcoming = [b for b in upcoming if b["status"] != "pending"]
+    if admin and waiting:
+        blocks.append(Div(Span(f"{len(waiting)} request{'s' if len(waiting) != 1 else ''} waiting for a decision."),
+                          A("Review requests →", href="/requests", cls="btn btn-primary btn-sm"),
+                          cls="alert warn", style="display:flex;justify-content:space-between;align-items:center;gap:12px"))
+    elif waiting:
+        blocks.append(Card("Waiting for approval",
+                           DataTable(base, [row(b, True) for b in waiting]),
+                           hint="Requests do not hold the room until an admin approves them", flush=True))
+    blocks.append(Card("Upcoming", DataTable(base, [row(b, True) for b in upcoming],
+                                             empty_msg="Nothing coming up." if everyone else
+                                             "Nothing coming up. Book a room to get started."),
+                       hint="Click a booking for details and every action", flush=True))
+    blocks.append(Card("History",
+                       DataTable(base, with_months(history), empty_msg="No past bookings yet."),
+                       A(f"Show {HISTORY_PAGE} more", cls="rp-more",
+                         style="display:block;width:auto;text-align:center;text-decoration:none;margin:12px 16px",
+                         href=here + ("&" if "?" in here else "?") + "&".join(
+                             x for x in (f"q={quote_plus(q)}" if q else "", f"d={day}" if day else "",
+                                         f"status={status}" if status else "", f"limit={limit + HISTORY_PAGE}") if x))
+                       if more else None,
+                       hint="Newest first", flush=True))
     if admin:
-        waiting = [b for b in upcoming if b["status"] == "pending"]
-        if waiting:
-            blocks.append(Div(Span(f"{len(waiting)} request{'s' if len(waiting) != 1 else ''} waiting for a decision."),
-                              A("Review requests →", href="/requests", cls="btn btn-primary btn-sm"),
-                              cls="alert warn", style="display:flex;justify-content:space-between;align-items:center;gap:12px"))
-        upcoming = [b for b in upcoming if b["status"] != "pending"]
-    blocks.append(Card("Upcoming bookings",
-                        DataTable(base + ["Actions"], [row(b, True) for b in upcoming],
-                                   empty_msg="No upcoming bookings."),
-                        flush=True))
-    blocks.append(Card("Recent history",
-                        DataTable(base, [row(b, False) for b in history], empty_msg="No past bookings yet."),
-                        hint="Last 15", flush=True))
-
-    return Page("Bookings" if staff else "My bookings", *blocks,
-                subtitle="All reservations across the campus estate." if staff
-                else "Your upcoming and past reservations.",
-                active="/bookings", user=user,
-                actions=[_new_action(session)])
+        blocks.append(P("Blocked times are not listed here. ", A("See Blocked times", href="/blocks"), cls="cal-more"))
+    title, sub = (("All bookings", "Every booking across campus. Click one to act on it.") if admin else
+                  ("Everyone's bookings", "Every booking across campus, to see who has a room. You can only change your own.")
+                  if everyone else ("My bookings", "What you have coming up, and what you have booked before."))
+    return Page(title, *blocks, subtitle=sub, active="/bookings", user=user, actions=[_new_action(session)])
 
 
 def _bookable(resources, role):
@@ -1340,7 +1808,133 @@ def _my_overlaps_text(session, booking_date, start_time, end_time):
     return [_describe(b) for b in _my_overlaps(session, booking_date, start_time, end_time)]
 
 
+def _nav_badges(user):
+    """Numbers shown next to menu items: requests waiting for admins,
+    and live waitlist offers for everyone else."""
+    if not user:
+        return {}
+    if user.get("role") != "admin":
+        n = len(_live_offers(user))
+        return {"/waitlist": n} if n else {}
+    try:
+        n = count_all_pending()
+    except Exception:
+        return {}
+    return {"/requests": n} if n else {}
+
+
+ui.NAV_BADGES = _nav_badges
+
+
 ADMINS_DO_NOT_BOOK = "Admins do not make bookings. Block the resource instead if it needs to be kept free."
+
+
+def _length_text(minutes):
+    h, m = divmod(minutes, 60)
+    if not h:
+        return f"{m} minutes"
+    return f"{h} hour{'s' if h != 1 else ''}" + (f" {m} min" if m else "")
+
+
+def _slot_is_clear(session, r, rule, day, start, end, exclude_id=None):
+    """True if this person could book room r from start to end on day with no
+    clash, no block, no booking of their own at the same time, inside opening hours."""
+    return (not booking_error(day, start, end, open_hour=rule.open_hour, close_hour=rule.close_hour)
+            and _mins_of(end, end=True) - _mins_of(start) <= rule.max_hours * 60
+            and not has_clash(r["resource_id"], day, start, end, exclude_id=exclude_id)
+            and r["resource_id"] not in blocked_resources(day, start, end)
+            and not [b for b in _my_overlaps(session, day, start, end) if b["booking_id"] != exclude_id])
+
+
+def _clear_slot(session, r, rule, day, start, end, held, exclude_id=None):
+    """A same-length slot next to what this person already holds, so the
+    booking needs no approval for the clash: straight after, or just before."""
+    length = _mins_of(end, end=True) - _mins_of(start)
+    after = -(-max(_mins_of(b["end_time"], end=True) for b in held) // 30) * 30
+    before = min(_mins_of(b["start_time"]) for b in held) // 30 * 30
+    for a, b in ((after, after + length), (before - length, before)):
+        if 0 <= a and b <= 1440 and _slot_is_clear(session, r, rule, day, _hm(a), "24:00" if b == 1440 else _hm(b),
+                                                   exclude_id):
+            return _hm(a), "24:00" if b == 1440 else _hm(b)
+    return None
+
+
+def _slot_check(session, r, d, start, end, exclude_id=None, before=None, owner_rules=True):
+    """The live summary under the times on the confirm step: how long, whether
+    that is allowed, whether the room is still free, and anything that turns
+    the booking into a request. The page asks /bookings/check again whenever
+    the date or times change, and swaps this block in place."""
+    rule = rule_for(r["resource_type"])
+    # owner_rules is off when an admin edits someone else's booking: the
+    # approval rules are the owner's, and are checked again when it is saved.
+    needs = owner_rules and outside_department(_department(session), r["department"])
+    day, s, e = parse_date(d), parse_time(start), parse_time(end, end_of_day=True)
+    err = booking_error(d, start, end, open_hour=rule.open_hour, close_hour=rule.close_hour)
+    held, suggest, parts, good = [], None, [], not err
+    if err:
+        parts.append(err)
+    else:
+        day = day.isoformat()
+        length = _mins_of(e, end=True) - _mins_of(s)
+        over = length > rule.max_hours * 60
+        good = not over
+        parts.append(f"{_length_text(length)} · " + (f"over the {rule.max_hours:g}-hour limit" if over
+                                                       else f"within the {rule.max_hours:g}-hour limit"))
+        why = blocked_resources(day, s, e).get(r["resource_id"])
+        if why:
+            good = False
+            parts.append(f"out of use then: {why}")
+        elif has_clash(r["resource_id"], day, s, e, exclude_id=exclude_id):
+            good = False
+            clash = [f'{x["start_time"]}–{x["end_time"]}' for x in slots_for(r["resource_id"], day)
+                     if x["start_time"] < e and x["end_time"] > s]
+            parts.append("taken " + ", ".join(clash) if clash else "already booked then")
+        else:
+            parts.append("still free")
+        held = [b for b in _my_overlaps(session, day, s, e) if b["booking_id"] != exclude_id] if owner_rules else []
+        if held and good:
+            suggest = _clear_slot(session, r, rule, day, s, e, held, exclude_id)
+    move = (A(f"Book {suggest[0]}–{suggest[1]} instead" + ("" if needs else ", no approval needed"),
+              href=f'/bookings/new?resource_id={r["resource_id"]}&d={day}&at={suggest[0]}&until={suggest[1]}',
+              cls="btn btn-primary btn-sm", data_start=suggest[0], data_end=suggest[1], style="margin-top:8px")
+            if suggest else None)
+    notice = OverlapNotice([_describe(b) for b in held])
+    if move:
+        notice.children = (*notice.children, Div(move))
+    after = (f'{r["resource_name"]}, {_pretty_date(day, "%a %d %b")} {start}–{end}'
+             if before and not err else None)
+    return Div(
+        Div(Span(cls="dot"), " · ".join(parts), cls="slot-status " + ("ok" if good else "bad"), role="status"),
+        Div(Span(before, cls="was"), " → ", Strong(after), cls="before-after") if after and after != before else None,
+        notice,
+        Div(Strong("This will need admin approval"),
+            Span(f' {r["resource_name"]} belongs to {r["department"]}. Say in Purpose why you need it; '
+                 "an admin will approve or decline the request."),
+            cls="alert warn overlap") if needs and not held else None,
+        id="slot-check", data_request="1" if (held or needs) else "", cls="slot-check")
+
+
+@rt("/bookings/check")
+def get(session, resource_id: str = "", booking_date: str = "", start_time: str = "", end_time: str = "",
+        exclude: str = ""):
+    rid, skip = parse_int(resource_id), parse_int(exclude)
+    if skip:
+        # Editing: the check ignores the booking being moved, and describes the change.
+        b, err = _editable(session, skip)
+        r = get_resource(rid) if rid and not err else None
+        if not r:
+            return HTMLResponse("", status_code=404)
+        return HTMLResponse(to_xml(_slot_check(session, r, booking_date, start_time, end_time, exclude_id=skip,
+                                               before=_booking_line(b),
+                                               owner_rules=b["user_id"] == current_user(session)["user_id"])))
+    r = get_resource(rid) if rid and not is_admin(session) else None
+    if not r:
+        return HTMLResponse("", status_code=404)
+    return HTMLResponse(to_xml(_slot_check(session, r, booking_date, start_time, end_time)))
+
+
+def _booking_line(b):
+    return f'{b["resource_name"]}, {_pretty_date(b["booking_date"], "%a %d %b")} {b["start_time"]}–{b["end_time"]}'
 
 
 @rt("/bookings/new")
@@ -1364,7 +1958,6 @@ def get(session, msg: str = "", kind: str = "error", resource_id: str = "", d: s
     rule = rule_for(r["resource_type"])
     if not r["is_active"] or (rule.staff_only and user["role"] == "student"):
         return go(search, f'{r["resource_name"]} cannot be booked by you. Choose another room.', "error")
-    mine = _my_overlaps_text(session, today, start, end)
     needs = outside_department(_department(session), r["department"])
     staff = is_staff(session)
     where = " · ".join(x for x in (r["building"], r.get("floor"), r["room_code"]) if x)
@@ -1374,29 +1967,26 @@ def get(session, msg: str = "", kind: str = "error", resource_id: str = "", d: s
             Div(f'{r["resource_type"]} · {r["capacity"]} {"person" if r["capacity"] == 1 else "people"} · {rule.summary}',
                 cls="bl-meta"),
             Div(f'{r["department"]} · needs admin approval', cls="rp-rule approval") if needs else None),
-        Div(_info_button(r, label="More info"), A("Change room", href=search, cls="btn btn-ghost btn-sm"),
+        Div(_info_button(r, label="Info"), A("Change room", href=search, cls="btn btn-ghost btn-sm"),
             cls="row-actions", style="margin-left:auto"),
         cls="book-room")
+    check = _slot_check(session, r, today, start, end)
+    request = bool(check.attrs.get("data-request"))
     form = Form(
         Hidden(name="resource_id", value=str(r["resource_id"])),
         Div(
             Field("booking_date", value=today, type="date", min=date.today().isoformat(), label="Date"),
-            Field("start_time", value=start, type="time", step=1800, data_future_on="booking_date", label="From",
-                  help_text=f"{r['resource_name']}: {rule.hours_text}, up to {rule.max_hours:g} hours"),
+            Field("start_time", value=start, type="time", step=1800, data_future_on="booking_date", label="From"),
             Field("end_time", value=end, type="time", step=1800, data_after="start_time", label="Until",
                   help_text="24:00 is midnight at the end of the day"),
             _class_size_field(str(parse_int(people, default=""))) if staff else None,
-            OverlapNotice(mine),
-            Div(Strong("This will need admin approval"),
-                Span(f' {r["resource_name"]} belongs to {r["department"]}. Say in Purpose why you need it; '
-                     "an admin will approve or decline the request."),
-                cls="alert warn overlap") if needs else None,
+            check,
             TextArea_("purpose"),
             cls="form-grid",
         ),
-        Button("Request booking" if (mine or needs) else "Confirm booking", cls="btn btn-primary",
+        Button("Request booking" if request else "Confirm booking", cls="btn btn-primary",
                id="submit-booking", style="margin-top:18px"),
-        A("Back to rooms", href=search, cls="btn btn-ghost", style="margin-top:18px;margin-left:8px"),
+        A("Cancel", href="/", cls="btn btn-ghost", style="margin-top:18px;margin-left:8px"),
         method="post", action="/bookings/new",
     )
     blocks = [Alert(msg, kind)] if msg else []
@@ -1406,8 +1996,8 @@ def get(session, msg: str = "", kind: str = "error", resource_id: str = "", d: s
                             href=f"/waitlist/join?rid={rid}&d={d}&start={at}&end={until}&back=/waitlist"),
                           cls="alert info", style="display:flex;justify-content:space-between;align-items:center;gap:12px"))
     name = f'{user["first_name"]} {user["last_name"]}'.strip()
-    blocks.append(Card("Confirm your booking", room, form, hint=f"Booking as {name}"))
-    return Page("Book " + r["resource_name"], *blocks, active="/book", user=user)
+    blocks.append(Card("Room and time", room, form, hint=f"Booking as {name}"))
+    return Page("Confirm your booking", *blocks, active="/book", user=user)
 
 
 @rt("/bookings/taken")
@@ -1557,37 +2147,55 @@ def get(bid: int, session, msg: str = "", kind: str = "error", back: str = "/boo
     if err:
         return go(back, err, "error")
     user = current_user(session)
+    mine = b["user_id"] == user["user_id"]
     resources = _bookable(list_resources(active_only=True), b.get("user_role") or "student")
+    current = next((r for r in resources if r["resource_id"] == b["resource_id"]), None) or get_resource(b["resource_id"])
+    if current and current not in resources:
+        resources.append(current)
+    by_building = {}
+    for r in sorted(resources, key=lambda r: r["resource_name"]):
+        by_building.setdefault(r["building"] or "Other", []).append(r)
+    room = Div(Label("Room", _for="resource_id"),
+               Select(*[Optgroup(*[Option(f'{r["resource_name"]} · {r["capacity"]} '
+                                          f'{"person" if r["capacity"] == 1 else "people"}',
+                                          value=str(r["resource_id"]), selected=r["resource_id"] == b["resource_id"])
+                                   for r in rs], label=bld) for bld, rs in sorted(by_building.items())],
+                      name="resource_id", id="resource_id"),
+               Div("Pick another room to move the booking; the check below updates.", cls="help"),
+               cls="field", style="grid-column:1/-1")
+    check = _slot_check(session, current, b["booking_date"], b["start_time"], b["end_time"], exclude_id=bid,
+                        before=_booking_line(b), owner_rules=mine)
     form = Form(
         Div(
-            Field("booking_date", value=b["booking_date"], type="date", min=date.today().isoformat()),
+            room,
+            Field("booking_date", value=b["booking_date"], type="date", min=date.today().isoformat(), label="Date"),
             Field("start_time", value=b["start_time"], type="time", step=1800, data_future_on="booking_date",
-                  help_text="Opening hours and the longest booking depend on the resource (shown on each card)"),
-            Field("end_time", value=b["end_time"], type="time", step=1800, data_after="start_time",
+                  label="From"),
+            Field("end_time", value=b["end_time"], type="time", step=1800, data_after="start_time", label="Until",
                   help_text="24:00 is midnight at the end of the day"),
-            ResourcePicker(resources, selected=str(b["resource_id"]),
-                           booked=_booked_for(b["booking_date"], b["start_time"], b["end_time"], exclude_id=bid),
-                           unavailable=_blocked_for(b["booking_date"], b["start_time"], b["end_time"]),
-                           rules={r["resource_id"]: rule_for(r["resource_type"]) for r in resources},
-                           start=b["start_time"], end=b["end_time"],
-                           approval={r["resource_id"] for r in resources
-                                     if outside_department(b.get("user_department"), r["department"])}),
-            OverlapNotice(()),
-            DepartmentNotice(),
+            check,
             _class_size_field(str(b.get("attendees") or "")) if b.get("user_role") in ("staff", "admin") else None,
             TextArea_("purpose", value=b["purpose"] or ""),
             cls="form-grid",
         ),
         Hidden(name="back", value=back),
         Button("Save changes", cls="btn btn-primary", id="submit-booking", style="margin-top:18px"),
-        A("Keep it as it is", href=back, cls="btn btn-ghost", style="margin-top:18px;margin-left:8px"),
+        A("Cancel changes", href=back, cls="btn btn-ghost", style="margin-top:18px;margin-left:8px"),
         method="post", action=f"/bookings/{bid}/edit", data_exclude=str(bid),
     )
-    who = "your booking" if b["user_id"] == user["user_id"] else f"{b['user_name']}'s booking"
+    pending = b["status"] == "pending"
+    cancel = Card("Cancel this booking" if not pending else "Withdraw this request",
+                  P("It is removed straight away and the room is offered to anyone waiting." if not pending else
+                    "The request is withdrawn and no admin will need to decide it.", cls="muted"),
+                  Form(Button("Cancel booking" if not pending else "Withdraw request", cls="btn btn-danger btn-sm"),
+                       method="post", action=f'/bookings/{bid}/status?to=cancelled&back={quote_plus(back)}',
+                       onsubmit="return confirm('" + ("Cancel this booking? This cannot be undone." if not pending
+                                                      else "Withdraw this request?") + "')"))
+    who = "your booking" if mine else f"{b['user_name']}'s booking"
     return Page(f'Change {b["resource_name"]}', *([Alert(msg, kind)] if msg else []),
-                Card(f'Now: {_pretty_date(b["booking_date"])}, {b["start_time"]}–{b["end_time"]}', form,
-                     hint=f"Changing {who}"),
-                subtitle="Move it to another time or resource. The same rules apply as for a new booking.",
+                Card(f'Now: {_booking_line(b)}', form, hint=f"Changing {who}"),
+                cancel if not b.get("checked_in") else None,
+                subtitle="Move it to another time or room. The same rules apply as for a new booking.",
                 active="/bookings", user=user)
 
 
@@ -1633,16 +2241,22 @@ def _attendance_target(session, bid):
     return booking, None
 
 
-def _tries(session, bid):
-    """Wrong check-in codes this person entered for this booking recently."""
-    recent = [t for t in session.get("checkin_tries", {}).get(str(bid), []) if time.time() - t < CHECKIN_LOCKOUT]
-    return recent
+_checkin_failures = {}     # booking id -> times of recent wrong codes (on the server, not in a cookie)
 
 
-def _note_wrong_try(session, bid):
-    tries = dict(session.get("checkin_tries", {}))
-    tries[str(bid)] = _tries(session, bid) + [time.time()]
-    session["checkin_tries"] = tries
+def _tries(session, bid, now=None):
+    """Wrong check-in codes entered for this booking recently. Kept on the
+    server per booking, so clearing cookies cannot reset the count."""
+    now = now or time.time()
+    with _signin_lock:
+        recent = [t for t in _checkin_failures.get(int(bid), []) if now - t < CHECKIN_LOCKOUT]
+        _checkin_failures[int(bid)] = recent
+        return recent
+
+
+def _note_wrong_try(session, bid, now=None):
+    with _signin_lock:
+        _checkin_failures.setdefault(int(bid), []).append(now or time.time())
 
 
 @rt("/bookings/{bid}/checkin")
@@ -1658,19 +2272,25 @@ def get(bid: int, session, back: str = "/bookings", msg: str = "", kind: str = "
         kind = "info"
     form = Form(
         Label("Room code", _for="code", cls="code-label"),
-        Input(name="code", id="code", inputmode="numeric", pattern="[0-9]{4}", maxlength="4",
-              autocomplete="one-time-code", autofocus=True, required=not is_admin(session),
-              placeholder="0000", cls="code-input"),
+        Div(Input(name="code", id="code", inputmode="numeric", pattern="[0-9]{4}", maxlength="4",
+                  autocomplete="one-time-code", autofocus=True, required=not is_admin(session),
+                  cls="code-input", aria_describedby="code-help", data_autosubmit="1"),
+            I(), I(), I(), I(), cls="code-wrap"),
+        Div("Type the 4 digits: it checks you in as soon as the last one is in.", id="code-help", cls="help"),
         Hidden(name="back", value=back),
         Div(Button("Check in", cls="btn btn-primary"),
-            A("Not now", href=back, cls="btn btn-ghost"), cls="row-actions", style="margin-top:16px;gap:8px"),
-        method="post", action=f"/bookings/{bid}/checkin",
+            A("Back", href=back, cls="btn btn-ghost"), cls="row-actions", style="margin-top:16px;gap:8px"),
+        method="post", action=f"/bookings/{bid}/checkin", id="checkin-form",
     )
+    late = minutes_between("00:00", booking["start_time"]) + NO_SHOW_AFTER
+    deadline = f"{min(late, 1439) // 60:02d}:{min(late, 1439) % 60:02d}"
     enter = Card(f'{booking["resource_name"]} · {booking["start_time"]}–{booking["end_time"]}',
                  P("Enter the 4-digit code on the screen by ",
                    Strong(f'{booking["resource_name"]} ({booking["building"]} {booking["room_code"]})'),
                    ". It changes every 20 seconds, so it shows you are really there.", cls="muted",
-                   style="margin-bottom:16px"),
+                   style="margin-bottom:8px"),
+                 P(Strong(f"Check in by {deadline}"), f", or the room is released as a no-show.",
+                   cls="checkin-deadline") if not booking.get("checked_in") else None,
                  form)
     if DEMO_ROOM_SCREEN and not is_admin(session):
         code = checkin_codes.room_code(CHECKIN_SECRET, booking["resource_id"])
@@ -1724,13 +2344,15 @@ def post(bid: int, session, back: str = "/bookings", code: str = ""):
         # The person must type the code showing on the screen in the room.
         retry = f"/bookings/{bid}/checkin?back={quote_plus(back)}"
         if len(_tries(session, bid)) >= CHECKIN_TRIES:
-            return go(retry, "Too many wrong codes. Wait five minutes, or ask a member of staff to check you in.")
+            log_activity(me, "booking.checkin_paused", f"{_what(booking, me)} · too many wrong codes", booking_id=bid)
+            return go(retry, "Too many wrong codes. Wait five minutes, or ask a member of staff to check you in.",
+                      "error")
         if not checkin_codes.code_ok(CHECKIN_SECRET, booking["resource_id"], code):
             _note_wrong_try(session, bid)
             log_activity(me, "booking.checkin_failed", f"{_what(booking, me)} · wrong room code", booking_id=bid)
             left = CHECKIN_TRIES - len(_tries(session, bid))
             return go(retry, "That code is not right. Check the screen by the room and try again"
-                      + (f" ({left} tries left)." if left else "."))
+                      + (f" ({left} tries left)." if left else "."), "error")
     now = datetime.now().strftime("%H:%M")
     # Early to a free room: the booking now starts from their arrival, so
     # the room shows as in use and nobody else can book those minutes.
@@ -1782,15 +2404,17 @@ def _back(path):
     """Where to return after an action: Availability (any day, week or
     filter), the dashboard, Requests or the bookings list. Anything else
     goes to bookings, so a link can never send someone off the site."""
-    if isinstance(path, str) and (path in ("/", "/bookings", "/requests", "/blocks", "/waitlist")
-                                  or path.startswith(("/book?", "/availability", "/calendar", "/requests?"))) \
+    if isinstance(path, str) and (path in ("/", "/bookings", "/requests", "/blocks", "/waitlist", "/resources",
+                                           "/reports", "/activity")
+                                  or path.startswith(("/book?", "/availability", "/calendar", "/requests?",
+                                                      "/resources?", "/reports/", "/reports?", "/bookings?"))) \
             and not path.startswith("//"):
         return path
     return "/bookings"
 
 
 @rt("/bookings/{bid}/status")
-def post(bid: int, session, to: str = "cancelled", back: str = "/bookings"):
+def post(bid: int, session, to: str = "cancelled", back: str = "/bookings", note: str = "", pick: str = ""):
     user = current_user(session)
     back = _back(back)
     booking = get_booking(bid)
@@ -1833,11 +2457,12 @@ def post(bid: int, session, to: str = "cancelled", back: str = "/bookings"):
         log_activity(user["user_id"], "request.approved", _what(booking), booking_id=bid)
         return go(back, f'Request approved. {booking["user_name"].strip()} now has '
                   f'{booking["resource_name"]} {booking["start_time"]}–{booking["end_time"]}.')
-    set_booking_status(bid, to)
+    reason = (note.strip() or pick.strip())[:200] if to == "declined" else ""
+    set_booking_status(bid, to, note=reason if to == "declined" else None)
     log_activity(user["user_id"], {"declined": "request.declined", "cancelled": "booking.cancelled",
                                    "completed": "booking.completed", "no_show": "booking.no_show"}.get(to, "booking." + to),
-                 _what(booking, user["user_id"]) + (" · by an admin" if booking["user_id"] != user["user_id"] else ""),
-                 booking_id=bid)
+                 _what(booking, user["user_id"]) + (" · by an admin" if booking["user_id"] != user["user_id"] else "")
+                 + (f" · {reason}" if reason else ""), booking_id=bid)
     if to in ("cancelled", "completed", "no_show") and not was_request:
         _freed(booking["resource_id"], booking["booking_date"])
     if to == "declined":
@@ -1861,8 +2486,31 @@ def get(rid: int, session):
     guard = _display_guard(session)
     if guard:
         return guard
+    now_text, next_text = _display_status(rid)
     return JSONResponse({"code": checkin_codes.room_code(CHECKIN_SECRET, rid),
-                         "left": checkin_codes.seconds_left(), "period": checkin_codes.PERIOD})
+                         "left": checkin_codes.seconds_left(), "period": checkin_codes.PERIOD,
+                         "now": now_text, "next": next_text})
+
+
+def _display_status(rid, now=None):
+    """What the screen by the room says about now and later today.
+    Privacy: it is in a corridor, so it never shows who booked the room."""
+    now = now or datetime.now()
+    clock = now.strftime("%H:%M")
+    slots = slots_for(rid, now.date().isoformat())
+    end = lambda s: "24:00" if s["end_time"] == "00:00" else s["end_time"]
+    current = next((s for s in slots if s["start_time"] <= clock < end(s)), None)
+    later = [s for s in slots if s["start_time"] > clock]
+    if current and current.get("blocked"):
+        now_text = f'Out of use until {end(current)}: {current.get("purpose") or "unavailable"}'
+    elif current:
+        now_text = f"In use until {end(current)}"
+    elif later:
+        now_text = f'Free until {later[0]["start_time"]}: book it in Campus Booking'
+    else:
+        now_text = "Free for the rest of today: book it in Campus Booking"
+    next_text = ", ".join(f'{s["start_time"]}–{end(s)}' for s in later[:3]) or "Nothing else today"
+    return now_text, next_text
 
 
 @rt("/resources/{rid}/display")
@@ -1873,11 +2521,7 @@ def get(rid: int, session):
     r = get_resource(rid)
     if not r:
         return go("/resources", "Resource not found.", "error")
-    today = date.today().isoformat()
-    now = datetime.now().strftime("%H:%M")
-    slots = slots_for(rid, today)
-    current = next((s for s in slots if s["start_time"] <= now < s["end_time"]), None)
-    upcoming = [s for s in slots if s["start_time"] > now][:3]
+    now_text, next_text = _display_status(rid)
     code = checkin_codes.room_code(CHECKIN_SECRET, rid)
     left = checkin_codes.seconds_left()
     return Html(
@@ -1887,6 +2531,8 @@ def get(rid: int, session):
              Style(ROOM_DISPLAY_CSS)),
         Body(
             Div(Span(I(), I(), I(), cls="shapes"), Span("Campus Booking"), cls="top"),
+            Div(Div(datetime.now().strftime("%H:%M"), id="clock", cls="clock-time"),
+                Div(datetime.now().strftime("%A %d %B"), id="clock-date", cls="clock-date"), cls="clock"),
             Div(
                 Div(r["resource_name"], cls="room"),
                 Div(f'{r["building"]} {r["room_code"]}', cls="where"),
@@ -1896,11 +2542,9 @@ def get(rid: int, session):
                 Div(Span(f"New code in {left}s", id="left"), cls="left"),
                 Div("Open your booking in Campus Booking, press Check in and type this code.", cls="how"),
                 cls="panel"),
-            Div(Div(Strong("Now: "), (f'{current["start_time"]}–{current["end_time"]} · {current["user_name"]}'
-                                       if current and not current.get("blocked") else
-                                       f'Out of use: {current["purpose"]}' if current else "Free")),
-                Div(Strong("Next: "), ", ".join(f'{s["start_time"]}–{s["end_time"]}' for s in upcoming) or "Nothing else today"),
-                cls="today"),
+            Div(Div(Strong("Now: "), Span(now_text, id="now-text")),
+                Div(Strong("Later today: "), Span(next_text, id="next-text")),
+                cls="today", aria_live="polite"),
             Script(ROOM_DISPLAY_JS.replace("__RID__", str(rid)).replace("__PERIOD__", str(checkin_codes.PERIOD))),
         ),
         lang="en",
@@ -1926,6 +2570,8 @@ background:#fbf8f2;box-shadow:inset 0 0 0 3px #161616;font-variant-numeric:tabul
 .bar{height:100%;background:#e63027;border-radius:99px;transition:width 1s linear}
 .left{margin-top:10px;font-weight:700;color:#6b665c}
 .how{margin-top:18px;font-size:16px;color:#4c4840}
+.clock{position:fixed;top:16px;right:24px;text-align:right}.clock-time{font-size:34px;font-weight:800;letter-spacing:-1px}
+.clock-date{font-size:14px;opacity:.75}
 .today{display:flex;gap:28px;flex-wrap:wrap;justify-content:center;font-size:16px;color:#c9c2b6}
 .today strong{color:#f2ede3}
 @media(max-width:560px){.code span{width:64px;height:88px;font-size:56px}.panel{padding:30px 20px}}
@@ -1938,8 +2584,19 @@ ROOM_DISPLAY_JS = r"""
   function show(data) {
     codeEl.innerHTML = data.code.split('').map(function (c) { return '<span>' + c + '</span>'; }).join('');
     left = data.left;
+    // Now / later today come with every new code, so the screen is never more than one code out of date.
+    var n = document.getElementById('now-text'), x = document.getElementById('next-text');
+    if (n && data.now) n.textContent = data.now;
+    if (x && data.next) x.textContent = data.next;
     paint();
   }
+  function tick() {
+    var d = new Date(), c = document.getElementById('clock');
+    if (c) c.textContent = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+    var cd = document.getElementById('clock-date');
+    if (cd) cd.textContent = d.toLocaleDateString('en-GB', { weekday: 'long', day: '2-digit', month: 'long' });
+  }
+  tick(); setInterval(tick, 1000);
   function paint() {
     bar.style.width = (left / period * 100) + '%';
     leftEl.textContent = 'New code in ' + left + 's';
@@ -1957,7 +2614,7 @@ ROOM_DISPLAY_JS = r"""
     if (left <= 0) { load(); return; }
     paint();
   }, 1000);
-  setInterval(function () { location.reload(); }, 10 * 60 * 1000);   // refresh "now / next" every 10 minutes
+  setInterval(function () { location.reload(); }, 60 * 60 * 1000);   // a fresh page every hour, just in case
 })();
 """
 
@@ -2047,7 +2704,9 @@ def get(session, rid: str = "", d: str = "", start: str = "", end: str = "", bac
         Hidden(name="rid", value=str(r["resource_id"])), Hidden(name="d", value=d),
         Hidden(name="start", value=start), Hidden(name="end", value=end), Hidden(name="back", value=back),
         TextArea_("purpose"),
-        Div(Button("Join the waitlist", cls="btn btn-primary"), A("Not now", href=back, cls="btn btn-ghost"),
+        Div(Button("Join the waitlist", cls="btn btn-primary"), A("Back", href=back, cls="btn btn-ghost"),
+            A("Find a free room instead", href=f"/book?view=list&d={d}&start={start}&end={end}",
+              cls="btn btn-ghost"),
             cls="row-actions", style="margin-top:16px;gap:8px"),
         method="post", action="/waitlist/join",
     )
@@ -2075,12 +2734,15 @@ def post(session, rid: str = "", d: str = "", start: str = "", end: str = "", pu
         return go("/waitlist", "You are already waiting for that slot.", "info")
     place = get_wait(wid)
     log_activity(user["user_id"], "waitlist.joined", f'{_what({**place, "user_name": ""})} · position {place["position"]}')
+    ahead = max(place["position"] - 1, 0)
     return go("/waitlist", f'You are number {place["position"]} in the queue for {r["resource_name"]}, '
-                           f'{_pretty_date(d, "%a %d %b")} {start}–{end}. You will be offered it here if it frees up.')
+                           f'{_pretty_date(d, "%a %d %b")} {start}–{end}'
+                           + (f" ({ahead} ahead of you)" if ahead else "") + ". If it frees up, the offer appears "
+                           f"at the top of every page and you have {OFFER_MINUTES} minutes to claim it.")
 
 
 @rt("/waitlist/{wid}/claim")
-def post(wid: int, session):
+def post(wid: int, session, as_request: str = ""):
     _refresh_waitlist()
     user = current_user(session)
     w = get_wait(wid)
@@ -2094,11 +2756,32 @@ def post(wid: int, session):
         if not start or start >= w["end_time"]:
             set_wait_status(wid, "expired")
             return go("/waitlist", "That slot has now finished, so it cannot be claimed.", "error")
+    # The same rules as a new booking: holding something else at that time
+    # makes it a request; the daily limit for this kind of room still applies.
+    held = my_overlaps(user["user_id"], w["booking_date"], start, w["end_time"])
+    r = get_resource(w["resource_id"])
+    err = limit_error(r["resource_type"], start, w["end_time"],
+                      count_mine_on(user["user_id"], w["resource_id"], w["booking_date"])) if r else None
+    if err:
+        return go("/waitlist", err, "error")
+    if held and as_request != "1":
+        return go("/waitlist", f"You already have {_describe(held[0])} at that time. Choose Claim as a request, "
+                               "or No thanks to pass it on.", "error")
+    if held and count_pending(user["user_id"]) >= MAX_PENDING_REQUESTS:
+        return go("/waitlist", f"You already have {MAX_PENDING_REQUESTS} requests waiting, so this cannot be a "
+                               "request too. Pass it on with No thanks.", "error")
+    purpose = w["purpose"] or "From the waitlist"
     if not create_booking(w["resource_id"], user["user_id"], w["booking_date"], start, w["end_time"],
-                          w["purpose"] or "From the waitlist"):
+                          purpose, status="pending" if held else "confirmed"):
         return go("/waitlist", "Someone else has just taken that slot.", "error")
     set_wait_status(wid, "claimed", only_if=("offered",))
-    log_activity(user["user_id"], "waitlist.claimed", _what({**w, "start_time": start, "user_name": ""}))
+    _offers_cache.pop(user["user_id"], None)
+    log_activity(user["user_id"], "request.created" if held else "waitlist.claimed",
+                 _what({**w, "start_time": start, "user_name": ""}) + (" · from the waitlist" if held else ""))
+    if held:
+        return go("/bookings", f'Request sent from the waitlist: {w["resource_name"]}, '
+                               f'{_pretty_date(w["booking_date"], "%a %d %b")} {start}–{w["end_time"]}. '
+                               "It holds the room only once an admin approves it.", "info")
     return go("/bookings", f'Booked from the waitlist: {w["resource_name"]}, '
                            f'{_pretty_date(w["booking_date"], "%a %d %b")} {start}–{w["end_time"]}.')
 
@@ -2140,6 +2823,9 @@ def _note_released(row, actor_id=None, by_admin=False):
         _freed(row["resource_id"], row["booking_date"])
 
 
+_last_purge = [0.0]
+
+
 def _sweep_no_shows(force=False):
     if not force and time.time() - _last_sweep[0] < 30:
         return
@@ -2149,6 +2835,27 @@ def _sweep_no_shows(force=False):
             _note_released(row)
     except Exception:
         logger.exception("Could not release no-shows")
+    try:
+        # Offers nobody claimed in time go to the next person, even if nobody opens the Waitlist page.
+        _refresh_waitlist()
+    except Exception:
+        logger.exception("Could not move the waitlist on")
+    try:
+        # Keep the activity log only as long as it is needed (privacy): checked once an hour.
+        if time.time() - _last_purge[0] > 3600:
+            _last_purge[0] = time.time()
+            purge_old_activity()
+    except Exception:
+        logger.exception("Could not tidy the activity log")
+    try:
+        # A request nobody decided before its slot began is closed, not left waiting forever.
+        for row in expire_requests():
+            log_activity(None, "request.expired",
+                         f'{row["resource_name"]}, {_pretty_date(row["booking_date"])} {row["start_time"]} '
+                         f'for {row["user_name"]} · {EXPIRED_NOTE}',
+                         booking_id=row["booking_id"])
+    except Exception:
+        logger.exception("Could not expire requests")
 
 
 @rt("/bookings/{bid}/noshow")
@@ -2168,23 +2875,64 @@ def post(bid: int, session, back: str = "/bookings"):
               (f' The rest of the slot, from {row["end_time"]}, is free again.' if freed else ""))
 
 
-def _offer_banner(offers):
-    """A banner for each live offer: claim it or pass."""
+def _offer_banner(offers, user_id=None):
+    """A banner for each live offer: claim it or pass, with a live countdown.
+    If the person already holds something then, claiming makes a request."""
     out = []
     for w in offers:
+        held = [b for b in my_overlaps(w["user_id"], w["booking_date"], w["start_time"], w["end_time"])] \
+            if w.get("user_id") else []
+        secs = int(w.get("seconds_left") or (w.get("minutes_left") or 0) * 60)
         out.append(Div(
-            Div(Strong(f'{w["resource_name"]} is free: {_pretty_date(w["booking_date"], "%a %d %b")}, '
+            Div(Strong(f'{w["resource_name"]} is free: {_day_label(w["booking_date"])}, '
                        f'{w["start_time"]}–{w["end_time"]}'),
-                Div(f'You were first on the waitlist. Claim it by {w["offer_until"]} '
-                    f'({w["minutes_left"]} min left) or it goes to the next person.', style="margin-top:2px")),
-            Div(Form(Button("Claim it", cls="btn btn-primary btn-sm"), method="post",
-                     action=f'/waitlist/{w["wait_id"]}/claim', style="display:inline"),
+                Div(f'You were first on the waitlist. Claim it by {w["offer_until"]} (',
+                    Span(f"{secs // 60}:{secs % 60:02d}", cls="offer-left", data_countdown=str(secs)),
+                    " left) or it goes to the next person.", style="margin-top:2px"),
+                Div(f"You already have {_describe(held[0])} then, so claiming sends a request for an admin to "
+                    "approve.", style="margin-top:4px;font-size:13px") if held else None),
+            Div(Form(Hidden(name="as_request", value="1") if held else None,
+                     Button("Claim as a request" if held else "Claim it", cls="btn btn-primary btn-sm"),
+                     method="post", action=f'/waitlist/{w["wait_id"]}/claim', style="display:inline"),
                 Form(Button("No thanks", cls="btn btn-ghost btn-sm"), method="post",
                      action=f'/waitlist/{w["wait_id"]}/leave', style="display:inline"),
-                cls="row-actions"),
+                cls="row-actions offer-actions"),
+            Div("This offer has passed to the next person.", cls="offer-gone", hidden=True),
             cls="alert warn offer",
             style="display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap"))
     return out
+
+
+_offers_cache = {}             # user id -> (time, offers): one query per person every few seconds
+
+
+def _live_offers(user):
+    if not user or user.get("role") == "admin":
+        return []
+    hit = _offers_cache.get(user["user_id"])
+    if hit and time.time() - hit[0] < 5:
+        return hit[1]
+    try:
+        offers = [w for w in offers_for(user["user_id"]) if (w.get("seconds_left") or w.get("minutes_left"))]
+    except Exception:
+        offers = []
+    _offers_cache[user["user_id"]] = (time.time(), offers)
+    return offers
+
+
+def _page_top(user, active):
+    """Shown above every page: live waitlist offers, which only last 15 minutes.
+    The dashboard and the Waitlist page show them in their own place."""
+    if active in ("/", "/waitlist"):
+        return []
+    return _offer_banner(_live_offers(user))
+
+
+ui.PAGE_TOP = _page_top
+
+
+WAIT_OUTCOMES = {"claimed": ("You got it", "confirmed"), "expired": ("Expired: it never freed up", "completed"),
+                 "left": ("You left the queue", "completed")}
 
 
 @rt("/waitlist")
@@ -2194,52 +2942,105 @@ def get(session, msg: str = "", kind: str = "ok"):
     admin = is_admin(session)
     blocks = [Alert(msg, kind)] if msg else []
     if admin:
+        def remove(w):
+            return Details(Summary("Remove…", cls="btn btn-ghost btn-sm decline-open"),
+                           Form(Input(name="note", placeholder="Why (they will see it)", maxlength="160",
+                                      cls="rq-note", required=True),
+                                Button("Remove from the queue", cls="btn btn-danger btn-sm"),
+                                method="post", action=f'/waitlist/{w["wait_id"]}/remove', cls="rq-decline"),
+                           cls="rq-decline-wrap")
         rows = [Tr(Cell(w["resource_name"], f'{w["building"]} {w["room_code"]}'),
-                   Cell(_pretty_date(w["booking_date"]), f'{w["start_time"]}–{w["end_time"]}'),
+                   Cell(_day_label(w["booking_date"]), f'{w["start_time"]}–{w["end_time"]}'),
                    Td(f'#{w["position"]}'), Cell(w["user_name"], w["purpose"] or ""),
-                   Td(Span("Offered" if w["status"] == "offered" else "Waiting",
-                           cls="badge pending" if w["status"] == "offered" else "badge completed")))
+                   Td(Span(f'Offered until {w["offer_until"]}' if w["status"] == "offered" else "Waiting",
+                           cls="badge pending" if w["status"] == "offered" else "badge completed")),
+                   Td(remove(w)))
                 for w in all_waiting()]
         demand = waitlist_demand()
         blocks += [
-            Card("Everyone waiting", DataTable(["Resource", "Slot", "Place", "Who", "Status"], rows,
+            Card("Everyone waiting", DataTable(["Resource", "Slot", "Place", "Who", "Status", ""], rows,
                                                empty_msg="Nobody is waiting for anything right now."), flush=True),
             Card("Most wanted, last 30 days",
                  HBarChart([(d["label"], d["value"], f'{d["claimed"]} got it') for d in demand]) if demand
                  else P("No waitlist activity yet.", cls="muted"),
+                 A("See unmet demand in Reports →", href="/reports#turned-away", cls="back-link"),
                  hint="People queued for these after they were already booked: unmet demand"),
         ]
         return Page("Waitlist", *blocks, subtitle="Who is queuing for taken slots, and which resources are in demand.",
                     active="/waitlist", user=user)
     mine = my_waitlist(user["user_id"])
-    blocks += _offer_banner([w for w in mine if w["status"] == "offered" and w["minutes_left"] > 0])
+    offers = [w for w in mine if w["status"] == "offered" and (w.get("seconds_left") or w["minutes_left"]) > 0]
+    blocks += _offer_banner(offers)
+    odds = waitlist_odds({w["resource_id"] for w in mine})
 
     def leave(w):
-        return Form(Button("Leave queue", cls="btn btn-danger btn-sm"), method="post",
-                    action=f'/waitlist/{w["wait_id"]}/leave', style="display:inline")
-    rows = [Tr(Cell(w["resource_name"], f'{w["building"]} {w["room_code"]}'),
-               Cell(_pretty_date(w["booking_date"]), f'{w["start_time"]}–{w["end_time"]}'),
-               Td(Span(f'Offered to you, until {w["offer_until"]}', cls="badge pending") if w["status"] == "offered"
-                  else Span(f'Number {w["position"]} in the queue', cls="badge completed")),
-               Td(leave(w)))
-            for w in mine]
+        return Form(Button("Leave queue", cls="btn btn-ghost btn-sm"), method="post",
+                    action=f'/waitlist/{w["wait_id"]}/leave', style="display:inline",
+                    onsubmit="return confirm('Leave this queue? You lose your place.')")
+
+    def chances(w):
+        places, got = odds.get(w["resource_id"], (0, 0))
+        ahead = max(w["position"] - 1, 0)
+        line = "First in the queue" if not ahead else f'{ahead} {"person" if ahead == 1 else "people"} ahead of you'
+        if places:
+            line += f" · freed for {got} of {places} people who waited this month"
+        return line
+
+    rows = []
+    for w in mine:
+        offered = w["status"] == "offered"
+        rows.append(Tr(
+            Cell(w["resource_name"], f'{w["building"]} {w["room_code"]}'),
+            Cell(_day_label(w["booking_date"]), f'{w["start_time"]}–{w["end_time"]}'),
+            Td(Span(f'Offered to you, until {w["offer_until"]}', cls="badge pending") if offered
+               else Span(f'Number {w["position"]} in the queue', cls="badge completed"),
+               Div(chances(w), cls="wl-odds") if not offered else None),
+            Td(Div(Form(Button("Claim it", cls="btn btn-primary btn-sm"), method="post",
+                        action=f'/waitlist/{w["wait_id"]}/claim', style="display:inline") if offered else None,
+                   leave(w), cls="row-actions", style="justify-content:flex-end"))))
     past = my_waitlist(user["user_id"], active=False, limit=10)
-    names = {"claimed": "You got it", "expired": "Expired", "left": "You left"}
+
+    def outcome(w):
+        if w["status"] == "left" and w.get("note"):
+            return Span(f'Removed by an admin: {w["note"]}', cls="badge cancelled")
+        text, tone = WAIT_OUTCOMES.get(w["status"], (w["status"].title(), "completed"))
+        badge = Span(text, cls=f"badge {tone}")
+        return A(badge, href="/bookings", title="See it in My bookings") if w["status"] == "claimed" else badge
     history = [Tr(Cell(w["resource_name"], f'{w["building"]} {w["room_code"]}'),
-                  Cell(_pretty_date(w["booking_date"]), f'{w["start_time"]}–{w["end_time"]}'),
-                  Td(Span(names[w["status"]], cls="badge confirmed" if w["status"] == "claimed" else "badge completed")))
-             for w in past]
-    blocks += [
-        Card("Your places", DataTable(["Resource", "Slot", "Status", ""], rows,
-                                      empty_msg="You are not waiting for anything. When a slot you want is booked, "
-                                                "open it on the Availability week view and choose Join waitlist."),
-             hint=f"Up to {MAX_WAITS} at once", flush=True),
-        Card("Earlier", DataTable(["Resource", "Slot", "Outcome"], history, empty_msg="Nothing yet."), flush=True),
-    ]
+                  Cell(_day_label(w["booking_date"]), f'{w["start_time"]}–{w["end_time"]}'),
+                  Td(outcome(w)))
+               for w in past]
+    blocks.append(Card("Waiting for", DataTable(["Room", "Slot", "Where you are", ""], rows,
+                                                empty_msg="You are not waiting for anything. When a room you want is "
+                                                          "taken, choose Join waitlist on Book a room (tick Show "
+                                                          "booked rooms too)."),
+                       hint=f"Up to {MAX_WAITS} at once · offers show at the top of every page", flush=True))
+    if history:
+        blocks.append(Card("Earlier", DataTable(["Room", "Slot", "Outcome"], history), flush=True))
     return Page("Waitlist", *blocks,
                 subtitle=f"Queue for slots that are taken. If one frees up you get {OFFER_MINUTES} minutes to claim it.",
                 active="/waitlist", user=user,
                 actions=[A("Find a free room instead", href="/book", cls="btn btn-ghost")])
+
+
+@rt("/waitlist/{wid}/remove")
+def post(wid: int, session, note: str = ""):
+    """An admin takes someone out of a queue (a duplicate, say), saying why."""
+    guard = admin_only(session, "/waitlist")
+    if guard:
+        return guard
+    w = get_wait(wid)
+    note = note.strip()[:160]
+    if not w or not note:
+        return go("/waitlist", "Say why the place is being removed.", "error")
+    was_offered = w["status"] == "offered"
+    if not set_wait_status(wid, "left", note=note):
+        return go("/waitlist", "That place is no longer in a queue.", "info")
+    log_activity(current_user(session)["user_id"], "waitlist.removed",
+                 f'{_what(w)} · {note}')
+    if was_offered:
+        _freed(w["resource_id"], w["booking_date"])
+    return go("/waitlist", f'{w["user_name"]} removed from the queue for {w["resource_name"]}. They can see why.')
 
 
 # ---------------- Requests (admins) ----------------
@@ -2255,60 +3056,171 @@ def _request_reasons(b):
     return others, outside_department(b["user_department"], b["resource_department"])
 
 
+DECLINE_REASONS = ["Room needed for teaching", "Room now taken", "Not enough reason given",
+                   "Please book a room in your own department", "One room at a time, please"]
+
+
+def _ago(ts, now=None):
+    """'3 hours ago' for a timestamp (aware or not)."""
+    if not ts:
+        return ""
+    now = now or (datetime.now(ts.tzinfo) if getattr(ts, "tzinfo", None) else datetime.now())
+    mins = max(int((now - ts).total_seconds() // 60), 0)
+    if mins < 1:
+        return "just now"
+    if mins < 60:
+        return f"{mins} min ago"
+    if mins < 48 * 60:
+        h = mins // 60
+        return f"{h} hour{'s' if h != 1 else ''} ago"
+    return f"{mins // 1440} days ago"
+
+
+def _starts_in(b, now=None):
+    """'starts in 3 hours' today, otherwise 'Tomorrow 10:00' / 'Thu 03 Dec 10:00'."""
+    now = now or datetime.now()
+    if b["booking_date"] == now.date().isoformat():
+        mins = minutes_between(now.strftime("%H:%M"), b["start_time"])
+        return f'starts in {_length_text(mins)}' if mins else "starting now"
+    return f'{_day_label(b["booking_date"])} {b["start_time"]}'
+
+
+def _request_clashes(pending):
+    """For each request, the other requests for the same room at an overlapping time."""
+    out = {}
+    for a in pending:
+        out[a["booking_id"]] = [b for b in pending if b is not a and b["resource_id"] == a["resource_id"]
+                                and b["booking_date"] == a["booking_date"]
+                                and b["start_time"] < a["end_time"] and a["start_time"] < b["end_time"]]
+    return out
+
+
+def _request_review(pending):
+    """Everything the Requests page needs to know about each request:
+    why it needs approval, clashes with other requests, whether the room
+    has been taken since, and how reliable the person has been."""
+    clashes = _request_clashes(pending)
+    records = booking_records({b["user_id"] for b in pending})
+    out = []
+    for b in pending:
+        others, other_dept = _request_reasons(b)
+        taken = has_clash(b["resource_id"], b["booking_date"], b["start_time"], b["end_time"])
+        out.append({"b": b, "others": others, "dept": other_dept, "taken": taken,
+                    "clashes": clashes[b["booking_id"]], "record": records.get(b["user_id"])})
+    return out
+
+
+def _decision_form(b, back, to, label, style, note=None):
+    return Form(Hidden(name="note", value=note) if note else None,
+                Button(label, cls=f"btn {style} btn-sm"), method="post", style="display:inline",
+                action=f'/bookings/{b["booking_id"]}/status?to={to}&back={quote_plus(back)}')
+
+
+def _decline_box(b, back):
+    """Decline, with a reason the person will see: a quick pick or their own words."""
+    return Details(
+        Summary("Decline…", cls="btn btn-ghost btn-sm decline-open"),
+        Form(Div(*[Label(Input(type="radio", name="pick", value=r), " " + r, cls="rq-pick")
+                   for r in DECLINE_REASONS], cls="rq-picks"),
+             Input(name="note", placeholder="Or write your own reason (they will see it)", maxlength="200",
+                   cls="rq-note"),
+             Button("Decline request", cls="btn btn-danger btn-sm"),
+             method="post", action=f'/bookings/{b["booking_id"]}/status?to=declined&back={quote_plus(back)}',
+             cls="rq-decline"),
+        cls="rq-decline-wrap")
+
+
 @rt("/requests")
 def get(session, reason: str = "", msg: str = "", kind: str = "info"):
     guard = admin_only(session, "/")
     if guard:
         return guard
+    _sweep_no_shows()
     reason = reason if reason in REQUEST_REASONS else ""
     back = "/requests" + (f"?reason={reason}" if reason else "")
+    got = _together(pending=list_pending, decided=lambda: list_activity(kind="request", limit=30))
+    review = _request_review(got["pending"])
+    counts = {"": len(review), "second": sum(bool(r["others"]) for r in review),
+              "department": sum(r["dept"] for r in review)}
+    shown = [r for r in review if not ((reason == "second" and not r["others"]) or
+                                       (reason == "department" and not r["dept"]))]
 
-    def act(b, to, label, style):
-        return Form(Button(label, cls=f"btn {style} btn-sm"), method="post", style="display:inline",
-                    action=f'/bookings/{b["booking_id"]}/status?to={to}&back={quote_plus(back)}')
-
-    rows, counts = [], {"second": 0, "department": 0}
-    for b in list_pending():
-        others, other_dept = _request_reasons(b)
-        counts["second"] += bool(others)
-        counts["department"] += other_dept
-        if (reason == "second" and not others) or (reason == "department" and not other_dept):
-            continue
-        taken = has_clash(b["resource_id"], b["booking_date"], b["start_time"], b["end_time"])
+    def card(r):
+        b = r["b"]
         why = [Div(Div("Already holds then", cls="cell-sub"), Div(o["resource_name"], cls="cell-main"),
-                   Div(f'{o["start_time"]}–{o["end_time"]}' +
-                       (" · awaiting approval" if o["status"] == "pending" else ""), cls="cell-sub"),
-                   cls="held") for o in others]
-        if other_dept:
+                   Div(f'{o["start_time"]}–{o["end_time"]}' + (" · awaiting approval" if o["status"] == "pending" else ""),
+                       cls="cell-sub"), cls="held") for o in r["others"]]
+        if r["dept"]:
             why.append(Div(Div("Outside own department", cls="cell-main"),
                            Div(f'{b["user_department"] or "No department"} → {b["resource_department"]}',
                                cls="cell-sub"), cls="held"))
-        rows.append(Tr(
-            Cell(b["resource_name"], f'{b["building"]} {b["room_code"]}'),
-            Cell(_pretty_date(b["booking_date"]), f'{b["start_time"]}–{b["end_time"]}'),
-            Cell(b["user_name"], b["university_id"]),
-            Td(b["purpose"] or "—"),
-            Td(*why or ["—"]),
-            Td(Div(Span("Resource now taken", cls="badge cancelled") if taken
-                   else act(b, "confirmed", "Approve", "btn-primary"),
-                   act(b, "declined", "Decline", "btn-danger"),
-                   A("Week", href=f'/book?view=week&rid={b["resource_id"]}&week={b["booking_date"]}',
-                     cls="btn btn-ghost btn-sm"),
-                   cls="row-actions")),
-        ))
-    total = counts["second"] + counts["department"]
-    chips = Div(*[A(f"{label}" + (f" ({counts[key]})" if key else ""), href="/requests" + (f"?reason={key}" if key else ""),
+        rec = r["record"]
+        record = (f'{rec["bookings"]} booking{"s" if rec["bookings"] != 1 else ""} · '
+                  f'{rec["no_shows"]} no-show{"s" if rec["no_shows"] != 1 else ""} · {rec["cancelled"]} cancelled'
+                  if rec else "First booking")
+        flags = []
+        if r["taken"]:
+            flags.append(Div(Strong("Room now taken. "), "Someone else has booked it since this was asked.",
+                             cls="alert error rq-flag"))
+        for c in r["clashes"]:
+            flags.append(Div(Strong("Clashes with another request: "),
+                             f'{c["user_name"]}, {c["start_time"]}–{c["end_time"]}. Approving one rules out the other.',
+                             cls="alert warn rq-flag"))
+        if r["taken"]:
+            actions = [_decision_form(b, back, "declined", "Decline: room taken", "btn-danger", note="Room now taken")]
+        else:
+            actions = [_decision_form(b, back, "confirmed", "Approve", "btn-primary")]
+        actions.append(_info_button({"resource_id": b["resource_id"], "resource_name": b["resource_name"]},
+                                    label="Info"))
+        if not r["taken"]:
+            actions.append(_decline_box(b, back))
+        return Div(
+            Div(Div(Span(b.get("icon") or "", cls="rp-icon", aria_hidden="true"),
+                    Div(Div(b["resource_name"], cls="bc-name"),
+                        Div(f'{b.get("building") or ""} {b.get("room_code") or ""}'.strip(), cls="bl-meta")), cls="rq-room"),
+                Div(Div(f'{_day_label(b["booking_date"])}, {b["start_time"]}–{b["end_time"]}', cls="rq-when"),
+                    Div(f'Asked {_ago(b.get("created_at"))}' + (f' · {_starts_in(b)}'
+                        if b["booking_date"] == date.today().isoformat() else ""), cls="bl-meta"), cls="rq-time"),
+                cls="rq-head"),
+            Div(Div(Div(b["user_name"], Span(f' · {b["university_id"]}', cls="muted"), cls="cell-main"),
+                    Div(" · ".join(x for x in ((b.get("user_role") or "").title(), b.get("user_department") or "No department") if x),
+                        cls="cell-sub"),
+                    Div(record, cls="cell-sub rq-record"), cls="rq-who"),
+                Blockquote(b["purpose"], cls="rq-purpose") if b["purpose"] else
+                P("No reason given.", cls="muted rq-purpose"),
+                Div(*why, cls="rq-why"), cls="rq-body"),
+            *flags,
+            Div(*actions, cls="row-actions rq-actions"),
+            cls="rq-card" + (" taken" if r["taken"] else ""), id=f'rq-{b["booking_id"]}')
+
+    clean = [r for r in review if not r["taken"] and not r["clashes"]]
+    chips = Div(*[A(f'{label} ({counts[key]})', href="/requests" + (f"?reason={key}" if key else ""),
                     cls="chip", aria_current="true" if key == reason else None)
-                  for key, label in REQUEST_REASONS.items()], cls="chip-group", style="margin-bottom:16px")
-    decided = list_activity(kind="request", limit=8)
-    recent = [Tr(Td(a["at"][5:].replace("-", "/", 1)), Td(a["action"].split(".")[1].title()), Td(a["details"]),
-                 Td(a["actor"])) for a in decided if a["action"] in ("request.approved", "request.declined")]
+                  for key, label in REQUEST_REASONS.items()],
+                Span("One request can need approval for both reasons.", cls="muted", style="font-size:12px;margin-left:6px")
+                if counts["second"] and counts["department"] else None,
+                Span(cls="spacer"),
+                Form(Button(f"Approve all with no clash ({len(clean)})", cls="btn btn-primary btn-sm"),
+                     method="post", action="/requests/approve-all",
+                     onsubmit=f"return confirm('Approve {len(clean)} request{'s' if len(clean) != 1 else ''}? "
+                              "Requests that clash or whose room is taken are skipped.')")
+                if len(clean) > 1 else None,
+                cls="chip-group rq-chips")
+
+    def decided_row(a):
+        when = datetime.fromisoformat(a["at"][:19]) if a.get("at") else None
+        verb = a["action"].split(".")[1]
+        return Tr(Td(when.strftime("%a %d %b, %H:%M") if when else "—", style="white-space:nowrap"),
+                  Td(Span(verb.title(), cls="badge " + ("confirmed" if verb == "approved" else "cancelled"))),
+                  Td(a["details"]), Td(a["actor"]))
+    recent = [decided_row(a) for a in got["decided"]
+              if a["action"] in ("request.approved", "request.declined", "request.expired")][:10]
     return Page(
         "Requests", *([Alert(msg, kind)] if msg else []), chips,
-        Card("Waiting for a decision",
-             DataTable(["Resource", "When", "Requested by", "Reason given", "Why it needs approval", "Decision"], rows,
-                       empty_msg="Nothing is waiting. New requests appear here."),
-             hint="Oldest first. A request does not reserve the slot until it is approved.", flush=True),
+        Card(f"Waiting for a decision ({len(shown)})",
+             Div(*[card(r) for r in shown], cls="rq-list") if shown else
+             ui.Empty("Nothing is waiting", "New requests appear here. Undecided requests close when their slot starts."),
+             hint="Soonest slot first. A request does not hold the room until it is approved."),
         Card("Recently decided", DataTable(["When", "Decision", "Booking", "By"], recent,
                                            empty_msg="No decisions recorded yet."), flush=True),
         subtitle="Approve or decline bookings that need an admin: a second resource at once, or another department's.",
@@ -2316,121 +3228,545 @@ def get(session, reason: str = "", msg: str = "", kind: str = "info"):
     )
 
 
+@rt("/requests/approve-all")
+def post(session):
+    guard = admin_only(session, "/requests")
+    if guard:
+        return guard
+    user = current_user(session)
+    review = _request_review(list_pending())
+    done = skipped = 0
+    for r in review:
+        if r["taken"] or r["clashes"]:
+            skipped += 1
+            continue
+        if approve_booking(r["b"]["booking_id"]):
+            log_activity(user["user_id"], "request.approved", _what(r["b"]) + " · approved with others",
+                         booking_id=r["b"]["booking_id"])
+            done += 1
+        else:
+            skipped += 1
+    return go("/requests", f"Approved {done} request{'s' if done != 1 else ''}."
+              + (f" {skipped} skipped: a clash or a taken room needs your decision." if skipped else ""))
+
+
 # ---------------- Activity log (admins) ----------------
+ACTIVITY_PAGE = 50
+# What each view shows. Opens on "Important": everything except routine sign-ins.
+ACTIVITY_VIEWS = {
+    "important": ("Important", {"exclude_actions": ["signin.ok"]}),
+    "booking": ("Bookings", {"kind": "booking"}),
+    "request": ("Requests", {"kind": "request"}),
+    "block": ("Blocks", {"kind": "block"}),
+    "resource": ("Rooms", {"kind": "resource"}),
+    "security": ("Security", {"actions": list(SECURITY_ACTIONS)}),
+    "exports": ("Downloads", {"actions": list(EXPORT_ACTIONS)}),
+    "signin": ("Sign-ins", {"kind": "signin"}),
+    "all": ("Everything", {}),
+}
+ACTION_NAMES = {
+    "signin.ok": "Signed in", "signin.failed": "Sign-in failed", "signin.paused": "Sign-in paused",
+    "booking.created": "Booked", "booking.changed": "Changed", "booking.cancelled": "Cancelled",
+    "booking.completed": "Completed", "booking.no_show": "No-show", "booking.released": "Released (no-show)",
+    "booking.checked_in": "Checked in", "booking.checked_out": "Checked out",
+    "booking.checkin_failed": "Wrong room code", "booking.checkin_paused": "Check-in paused",
+    "request.created": "Requested", "request.approved": "Approved", "request.declined": "Declined",
+    "request.withdrawn": "Withdrawn", "request.expired": "Expired",
+    "block.created": "Blocked", "block.changed": "Block changed", "block.removed": "Block removed",
+    "resource.created": "Room added", "resource.updated": "Room changed", "resource.deleted": "Room deleted",
+    "report.exported": "Report downloaded", "account.exported": "Data downloaded",
+}
+
+
+def _action_name(action):
+    if action in ACTION_NAMES:
+        return ACTION_NAMES[action]
+    area, verb = (action.split(".", 1) + [""])[:2]
+    return f'{area.title()} {verb.replace("_", " ")}'.strip()
+
+
+def _action_tone(action):
+    if action in SECURITY_ACTIONS:
+        return "security"
+    if action.endswith(("cancelled", "declined", "removed", "deleted", "no_show", "expired", "released")):
+        return "cancelled"
+    if action.endswith(("created", "approved", "checked_in")):
+        return "confirmed"
+    return "completed"
+
+
+def _activity_query(view, q, person, frm, to):
+    view = view if view in ACTIVITY_VIEWS else "important"
+    return view, {**ACTIVITY_VIEWS[view][1], "search": q, "actor_id": person or None,
+                  "frm": parse_date(frm), "to": parse_date(to)}
+
+
+def _activity_url(**v):
+    keep = {k: x for k, x in v.items() if x not in ("", None) and not (k == "view" and x == "important")
+            and not (k == "limit" and x == ACTIVITY_PAGE)}
+    return "/activity" + ("?" + "&".join(f"{k}={quote_plus(str(x))}" for k, x in keep.items()) if keep else "")
+
+
 @rt("/activity")
-def get(session, kind: str = "", q: str = ""):
+def get(session, view: str = "important", q: str = "", person: str = "", frm: str = "", to: str = "",
+        limit: str = "", kind: str = ""):
     guard = admin_only(session, "/")
     if guard:
         return guard
-    kind = kind if kind in ACTIVITY_KINDS else ""
+    if kind and kind in ACTIVITY_VIEWS and view == "important":
+        view = kind                                     # old links: ?kind=booking
     q = q.strip()[:80]
-    entries = list_activity(kind=kind, search=q)
-    nice = {"signin.ok": "Signed in"}
+    size = parse_int(limit, default=ACTIVITY_PAGE, min_val=1, max_val=2000)
+    view, filters = _activity_query(view, q, person, frm, to)
+    frm, to = (filters["frm"].isoformat() if filters["frm"] else ""), (filters["to"].isoformat() if filters["to"] else "")
+    got = _together(entries=lambda: list_activity(limit=size + 1, **filters), today=activity_today)
+    entries, more = got["entries"][:size], len(got["entries"]) > size
+    t = got["today"]
+    here = dict(view=view, q=q, person=person, frm=frm, to=to)
+    who_name = next((a["actor"] for a in entries if a["actor_id"] == person), "this person") if person else ""
 
-    def label(action):
-        if action in nice:
-            return nice[action]
-        area, verb = (action.split(".", 1) + [""])[:2]
-        return f'{area.title()} {verb.replace("_", " ")}'
+    def row(a):
+        auto = not a["actor_id"]
+        tone = _action_tone(a["action"])
+        who = (Td(Span("🕒", aria_hidden="true"), " Automatic", cls="cell-sub auto-actor") if auto else
+               Td(A(a["actor"], href=_activity_url(**{**here, "person": a["actor_id"]}), cls="cell-main person-link",
+                    title=f'Only {a["actor"]}'),
+                  Div((a["actor_role"] or "").title(), cls="cell-sub")))
+        extra = (dict(cls="row-link" + (" security-row" if tone == "security" else ""), tabindex="0",
+                      data_panel=f'/bookings/{a["booking_id"]}/panel?back=/activity', title="Open the booking")
+                 if a.get("booking_id") else dict(cls="security-row" if tone == "security" else None))
+        return Tr(Td(a["at"][11:], style="white-space:nowrap;font-variant-numeric:tabular-nums"), who,
+                  Td(Span(_action_name(a["action"]), cls=f"badge {tone}")), Td(a["details"] or "—"), **extra)
 
-    rows = [Tr(Td(a["at"], style="white-space:nowrap;font-variant-numeric:tabular-nums"),
-               Cell(a["actor"], (a["actor_role"] or "").title()),
-               Td(Span(label(a["action"]), cls=f'badge {"cancelled" if a["action"].endswith(("cancelled", "declined", "removed", "deleted")) else "confirmed" if a["action"].endswith(("created", "approved", "checked_in")) else "completed"}')),
-               Td(a["details"] or "—"))
-            for a in entries]
-    form = Form(SelectField("kind", list(ACTIVITY_KINDS.items()), value=kind, blank="Everything", label="Show"),
-                Field("q", value=q, label="Search names or details", placeholder="e.g. AI Lab or Alex"),
-                Button("Filter", cls="btn btn-primary"), cls="filters", method="get", action="/activity")
+    rows, last = [], None
+    for a in entries:
+        day = a["at"][:10]
+        if day != last:
+            rows.append(Tr(Td(_day_label(day) if _day_label(day) in ("Today", "Yesterday")
+                              else _pretty_date(day, "%a %d %b %Y"), colspan="4"), cls="month-row"))
+            last = day
+        rows.append(row(a))
+
+    today = date.today()
+    quick = [("Today", today, today), ("Last 7 days", today - timedelta(days=6), today),
+             ("Last 30 days", today - timedelta(days=29), today)]
+    bar = Form(
+        Div(SelectField("view", [(k, v[0]) for k, v in ACTIVITY_VIEWS.items()], value=view, label="Show"),
+            Field("q", value=q, type="search", label="Search", placeholder="A name, room or detail"),
+            Field("frm", value=frm, type="date", label="From"),
+            Field("to", value=to, type="date", label="To"),
+            Hidden(name="person", value=person) if person else None,
+            Div(Button("Filter", cls="btn btn-primary"),
+                A("Clear", href="/activity", cls="btn btn-ghost") if (q or person or frm or to or view != "important")
+                else None, cls="book-actions", style="margin:0"),
+            cls="book-bar activity"),
+        Div(Span("Quick:", cls="bq-label"),
+            *[A(label, href=_activity_url(**{**here, "frm": a.isoformat(), "to": b.isoformat()}), cls="chip",
+                aria_current="true" if (frm, to) == (a.isoformat(), b.isoformat()) else None) for label, a, b in quick],
+            Span(cls="spacer"),
+            A("Download CSV", href="/activity/export?" + _activity_url(**here).partition("?")[2],
+              cls="btn btn-ghost btn-sm"),
+            cls="book-quick"),
+        method="get", action="/activity", cls="card book-card")
+    tiles = StatsRow(
+        Stat("Booked today", t["made"], note="new bookings", href=_activity_url(view="booking", frm=today.isoformat(),
+                                                                                 to=today.isoformat())),
+        Stat("Cancelled today", t["cancelled"], note="by people or admins",
+             href=_activity_url(view="booking", frm=today.isoformat(), to=today.isoformat(), q="")),
+        Stat("Decisions today", t["decisions"], note="requests approved or declined",
+             href=_activity_url(view="request", frm=today.isoformat(), to=today.isoformat())),
+        Stat("Security alerts today", t["security"], note="wrong passwords or room codes",
+             tone="risk" if t["security"] else "", href=_activity_url(view="security", frm=today.isoformat(),
+                                                                       to=today.isoformat())))
     return Page(
-        "Activity log", Card("Filters", form),
-        Card("Most recent first", DataTable(["When", "Who", "What", "Details"], rows,
-                                            empty_msg="Nothing has been recorded yet."),
-             hint=f"Showing {len(rows)}" + (" (latest 200)" if len(rows) == 200 else ""), flush=True),
-        subtitle="Who did what and when: bookings, changes, approvals, blocks, resources and sign-ins.",
+        "Activity log",
+        Div(tiles, style="margin-bottom:18px"), bar,
+        Div(Span(f"Only {who_name}. "), A("Show everyone", href=_activity_url(**{**here, "person": ""})),
+            cls="alert info") if person else None,
+        Card(ACTIVITY_VIEWS[view][0] + (" · most recent first" if entries else ""),
+             DataTable(["Time", "Who", "What", "Details"], rows,
+                       empty_msg="Nothing matches. Try another view or dates."),
+             A(f"Show {ACTIVITY_PAGE} more", href=_activity_url(**here, limit=size + ACTIVITY_PAGE), cls="rp-more",
+               style="display:block;width:auto;text-align:center;text-decoration:none;margin:12px 16px") if more else None,
+             hint=f"Showing {len(entries)}" + (" so far" if more else "") + " · click a booking row to open it",
+             flush=True),
+        P(f"Kept for {KEEP_ACTIVITY_DAYS // 365} year; sign-ins for {KEEP_SIGNINS_DAYS} days. Older entries are "
+          "deleted automatically.", cls="cal-more"),
+        subtitle="Who did what and when: bookings, decisions, blocks, rooms, downloads and security.",
         active="/activity", user=current_user(session),
     )
+
+
+@rt("/activity/export")
+def get(session, view: str = "important", q: str = "", person: str = "", frm: str = "", to: str = ""):
+    """The filtered log as a CSV file, for an audit. The download is itself logged."""
+    guard = admin_only(session, "/")
+    if guard:
+        return guard
+    import csv, io
+    view, filters = _activity_query(view, q.strip()[:80], person, frm, to)
+    entries = list_activity(limit=5000, **filters)
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["When (UK time)", "Who", "Role", "What", "Details", "Booking"])
+    for a in entries:
+        w.writerow([a["at"], a["actor"] if a["actor_id"] else "Automatic", a["actor_role"],
+                    _action_name(a["action"]), a["details"] or "", a.get("booking_id") or ""])
+    log_activity(current_user(session)["user_id"], "report.exported",
+                 f'Activity log ({ACTIVITY_VIEWS[view][0]}): {len(entries)} entries')
+    return Response(out.getvalue(), media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="activity-{view}.csv"'})
 
 
 # ---------------- Blocking a resource (admins) ----------------
 # Admins do not book. When a resource must be kept free (maintenance, an
 # exam, timetabled teaching, a university event) they block it: the slot
 # is reserved like a booking, shows as "Unavailable" with its reason, and
-# is left out of the analytics because it is not demand.
+# is left out of the analytics because it is not demand. A block can cover
+# several rooms and repeat daily or weekly. If people have already booked
+# those times, the admin sees who first, and confirming cancels their
+# bookings with the reason, which they see on My bookings.
+MAX_BLOCK_DAYS = 60
+MAX_BLOCK_ROOMS = 40
+
+
+def _block_label(reason, details):
+    return reason if not details.strip() else f"{reason}: {details.strip()}"
+
+
+def _split_label(label):
+    """'Maintenance: projector repair' -> ('Maintenance', 'projector repair')."""
+    head, _, rest = (label or "").partition(": ")
+    return (head, rest) if head in BLOCK_REASONS else ("Other", label or "")
+
+
+def _block_dates(first, repeat, until):
+    """The days a block covers: one, every day, or every week, up to `until`."""
+    day = parse_date(first)
+    if not day:
+        return []
+    if repeat not in ("daily", "weekly"):
+        return [day.isoformat()]
+    last = parse_date(until)
+    if not last or last < day:
+        return [day.isoformat()]
+    step = 1 if repeat == "daily" else 7
+    out = []
+    while day <= last and len(out) < MAX_BLOCK_DAYS:
+        out.append(day.isoformat())
+        day += timedelta(days=step)
+    return out
+
+
+def _end_of(b):
+    return "24:00" if b["end_time"] == "00:00" else b["end_time"]
+
+
+def _block_card_rows(blocks, back, earlier=False):
+    now = datetime.now()
+
+    def row(b):
+        reason, details = _split_label(b["purpose"])
+        live = _is_now(b, now)
+        who = f'By {b["user_name"]}' + (f', {_pretty_date(b["created_at"].date().isoformat(), "%d %b")}'
+                                         if b.get("created_at") else "")
+        actions = [] if earlier else [
+            A("Edit", href=f'/blocks/{b["booking_id"]}/edit', cls="btn btn-ghost btn-sm"),
+            Form(Button("Remove", cls="btn btn-ghost btn-sm"), method="post",
+                 action=f'/bookings/{b["booking_id"]}/status?to=cancelled&back={back}', style="display:inline",
+                 onsubmit=f"return confirm('Remove the block on {b['resource_name'].replace(chr(39), chr(8217))}, "
+                          f"{_pretty_date(b['booking_date'], '%a %d %b')} {b['start_time']}–{b['end_time']}? "
+                          "It can be booked again straight away.')")]
+        return Tr(Td(Div(b["resource_name"], Span("Now", cls="badge now") if live else None, cls="cell-main"),
+                     Div(f'{b["building"]} {b["room_code"]}'.strip(), cls="cell-sub")),
+                  Cell(_day_label(b["booking_date"]), "All day" if b["start_time"] == "00:00" and _end_of(b) == "24:00"
+                       else f'{b["start_time"]}–{b["end_time"]}'),
+                  Cell(reason, details),
+                  Td(who, cls="cell-sub"),
+                  Td(Div(*actions, cls="row-actions", style="justify-content:flex-end") if actions else None),
+                  cls="now-row" if live else None)
+    return [row(b) for b in blocks]
+
+
+def _blocks_card(blocked, hint=None, back="/blocks"):
+    """Blocks that are on now or still to come, with Edit and Remove."""
+    return Card("Coming up and current",
+                DataTable(["Resource", "When", "Reason", "Blocked", ""], _block_card_rows(blocked, back),
+                          empty_msg="Nothing is blocked. Use Block a resource for maintenance, "
+                                    "exams or university events."),
+                hint=hint or "Out of use: nobody can book these times", flush=True)
+
+
 @rt("/blocks")
 def get(session, msg: str = "", kind: str = "info"):
     guard = admin_only(session, "/")
     if guard:
         return guard
-    return Page("Blocked times", *([Alert(msg, kind)] if msg else []), _blocks_card(list_blocks()),
+    now = datetime.now()
+    every = list_blocks(since=date.today() - timedelta(days=30))
+    current = [b for b in every if not _has_ended(b, now)]
+    earlier = [b for b in every if _has_ended(b, now)][::-1]
+    week_end = (date.today() + timedelta(days=6 - date.today().weekday())).isoformat()
+    this_week = sum(1 for b in current if b["booking_date"] <= week_end)
+    out_now = len({b["resource_id"] for b in current if _is_now(b, now)})
+    summary = StatsRow(
+        Stat("This week", this_week, note="blocks from today to Sunday"),
+        Stat("Out of use now", out_now, note="room" + ("" if out_now == 1 else "s") + " blocked right now",
+             tone="risk" if out_now else ""),
+        Stat("Coming up", len(current), note="blocks still to come"))
+    return Page("Blocked times", *([Alert(msg, kind)] if msg else []), Div(summary, style="margin-bottom:18px"),
+                _blocks_card(current),
+                Card("Earlier", DataTable(["Resource", "When", "Reason", "Blocked", ""],
+                                          _block_card_rows(earlier, "/blocks", earlier=True)),
+                     hint="The last 30 days", flush=True) if earlier else None,
                 subtitle="Resources taken out of use for maintenance, exams, teaching or events.",
                 active="/blocks", user=current_user(session),
                 actions=[A("+ Block a resource", href="/blocks/new", cls="btn btn-primary")])
 
 
+def _room_checklist(resources, chosen, taken, blocked):
+    """Tick one room or several. Each shows whether it is free at the chosen
+    time; booked rooms can still be blocked (their bookings are cancelled)."""
+    def state(rid):
+        if rid in blocked:
+            return Span("Already blocked", cls="badge completed", title=blocked[rid])
+        if rid in taken:
+            return Span("Booked: blocking cancels it", cls="badge pending")
+        return Span("Free", cls="badge confirmed")
+    rows = [Label(Input(type="checkbox", name="rid", value=str(r["resource_id"]),
+                        checked=str(r["resource_id"]) in chosen),
+                  Span(r["icon"], cls="rp-icon", aria_hidden="true"),
+                  Span(Span(r["resource_name"], cls="rc-name"),
+                       Span(f'{r["building"]} {r["room_code"]} · {r["resource_type"]}', cls="rc-meta")),
+                  Span(state(r["resource_id"]), cls="rc-state", data_rid=str(r["resource_id"])),
+                  _info_button(r, label="Info"),
+                  cls="rc-row", data_search=f'{r["resource_name"]} {r["building"]} {r["room_code"]} '
+                                            f'{r["resource_type"]}'.lower())
+            # Rooms already chosen first, so a room picked elsewhere is in view.
+            for r in sorted(resources, key=lambda r: (str(r["resource_id"]) not in chosen, r["building"] or "",
+                                                      r["resource_name"]))]
+    return Div(
+        Div(Label("Rooms", _for="rc-search"), Span(f"{len(chosen)} chosen", cls="rc-count muted"), cls="rc-head"),
+        Input(type="search", id="rc-search", cls="rp-input", placeholder="Search rooms, buildings or types…",
+              aria_label="Search rooms"),
+        Div(*rows, cls="rc-list"),
+        cls="rc field", style="grid-column:1/-1")
+
+
+def _block_form(session, v, msg="", kind="error", review=None):
+    """The Block a resource page. v: the values so far. review: what the block
+    would cancel, shown for the admin to confirm."""
+    resources = list_resources(active_only=True)
+    first = (_block_dates(v["d"], v["repeat"], v["until"]) or [v["d"]])[0]
+    taken = _booked_for(first, v["start"], v["end"])
+    blocked = _blocked_for(first, v["start"], v["end"])
+    hidden_again = [Hidden(name=k, value=v[k]) for k in ("d", "start", "end", "reason", "details", "repeat", "until")]
+    if review:
+        rows = [Tr(Td(b["resource_name"]), Td(_pretty_date(b["booking_date"], "%a %d %b")),
+                   Td(f'{b["start_time"]}–{b["end_time"]}'), Cell(b["user_name"], b["university_id"]),
+                   Td(StatusBadge(b["status"])))
+                for b in review]
+        people = len({b["user_id"] for b in review})
+        card = Card(
+            f"This cancels {len(review)} booking{'s' if len(review) != 1 else ''}",
+            P(f"{people} {'person has' if people == 1 else 'people have'} booked these times. Blocking cancels "
+              f"their bookings and requests; each of them sees why: “Cancelled by an admin: "
+              f"{_block_label(v['reason'], v['details'])}”.", cls="muted"),
+            DataTable(["Room", "Date", "Time", "Booked by", "Status"], rows),
+            Form(*hidden_again, *[Hidden(name="rid", value=r) for r in v["rids"]], Hidden(name="confirm", value="1"),
+                 Button(f"Block and cancel {len(review)} booking{'s' if len(review) != 1 else ''}",
+                        cls="btn btn-danger"),
+                 A("Go back and change it", href=_block_new_url(v), cls="btn btn-ghost", style="margin-left:8px"),
+                 method="post", action="/blocks/new", style="margin-top:16px"),
+            hint="Nothing has changed yet")
+        return Page("Block a resource", *([Alert(msg, kind)] if msg else []), card,
+                    subtitle="Check who is affected before you confirm.", active="/blocks", user=current_user(session))
+    form = Form(
+        Div(
+            Field("booking_date", value=v["d"], type="date", min=date.today().isoformat(), label="Date"),
+            Field("start_time", value=v["start"], type="time", step=1800, min="00:00", max="23:30",
+                  data_future_on="booking_date", label="From"),
+            Field("end_time", value=v["end"], type="time", step=1800, min="00:30", max="24:00",
+                  data_after="start_time", label="Until", help_text="24:00 is midnight at the end of the day"),
+            Div(Label("Quick", _for="all-day"),
+                Button("All day", type="button", id="all-day", cls="btn btn-ghost", data_allday="1"), cls="field"),
+            SelectField("repeat", [("", "Just this day"), ("daily", "Every day"), ("weekly", "Every week")],
+                        value=v["repeat"], label="Repeat"),
+            Field("until", value=v["until"], type="date", min=date.today().isoformat(), label="Repeat until",
+                  help_text=f"Up to {MAX_BLOCK_DAYS} days"),
+            SelectField("reason", list(BLOCK_REASONS), value=v["reason"], label="Reason"),
+            Field("details", value=v["details"], label="Details", placeholder="e.g. projector repair, MSc exam",
+                  help_text="Needed when the reason is Other. Everyone sees it."),
+            _room_checklist(resources, set(v["rids"]), taken, blocked),
+            cls="form-grid block-grid",
+        ),
+        Button("Continue", cls="btn btn-primary", style="margin-top:18px"),
+        A("Cancel", href="/blocks", cls="btn btn-ghost", style="margin-top:18px;margin-left:8px"),
+        method="post", action="/blocks/new", id="block-form",
+    )
+    return Page("Block a resource", *([Alert(msg, kind)] if msg else []),
+                Card("Take rooms out of use", form,
+                     hint="Nobody can book them then. Blocks are not counted as bookings in the reports."),
+                subtitle="For maintenance, exams, timetabled teaching or university events.",
+                active="/blocks", user=current_user(session))
+
+
+def _block_new_url(v):
+    q = [f"rid={r}" for r in v["rids"]] + [f"{k}={quote_plus(v[k])}" for k in
+                                             ("d", "start", "end", "reason", "details", "repeat", "until") if v[k]]
+    return "/blocks/new?" + "&".join(q)
+
+
 @rt("/blocks/new")
-def get(session, msg: str = "", kind: str = "error", resource_id: str = "", d: str = "", at: str = ""):
+def get(req, session, msg: str = "", kind: str = "error"):
     guard = admin_only(session, "/bookings")
     if guard:
         return guard
+    qp = req.query_params
+    d, at = qp.get("d", ""), qp.get("at", "")
     day = parse_date(d)
     today, start, end = _slot_from(d, at, hours=2) or _default_slot()
     if day and day >= date.today() and not at:
         today = day.isoformat()
-    resources = list_resources(active_only=True)
-    form = Form(
-        Div(
-            Field("booking_date", value=today, type="date", min=date.today().isoformat(), label="Date"),
-            Field("start_time", value=start, type="time", step=1800, min="00:00", max="23:30",
-                  data_future_on="booking_date", label="From"),
-            Field("end_time", value=end, type="time", step=1800, min="00:30", max="24:00",
-                  data_after="start_time", label="Until", help_text="24:00 is midnight at the end of the day"),
-            ResourcePicker(resources, selected=str(parse_int(resource_id, default="")),
-                           booked=_booked_for(today, start, end),
-                           unavailable=_blocked_for(today, start, end)),
-            SelectField("reason", list(BLOCK_REASONS), value="Maintenance", label="Reason"),
-            Field("details", label="Details (optional)", placeholder="e.g. projector repair, MSc exam"),
-            cls="form-grid",
-        ),
-        Button("Block this time", cls="btn btn-primary", style="margin-top:18px"),
-        A("Cancel", href="/bookings", cls="btn btn-ghost", style="margin-top:18px;margin-left:8px"),
-        method="post", action="/blocks/new",
-    )
-    return Page("Block a resource", *([Alert(msg, kind)] if msg else []),
-                Card("Take a resource out of use", form,
-                     hint="Nobody can book it then. It is not counted as a booking in the reports."),
-                subtitle="For maintenance, exams, timetabled teaching or university events.",
-                active="/bookings", user=current_user(session))
+    rids = [str(parse_int(x)) for x in qp.getlist("rid") + qp.getlist("resource_id") if parse_int(x)]
+    v = {"d": today, "start": qp.get("start") or start, "end": qp.get("end") or end,
+         "reason": qp.get("reason") if qp.get("reason") in BLOCK_REASONS else "Maintenance",
+         "details": qp.get("details", ""), "repeat": qp.get("repeat", ""), "until": qp.get("until", ""),
+         "rids": rids}
+    return _block_form(session, v, msg, kind)
 
 
 @rt("/blocks/new")
-def post(session, resource_id: str = "", booking_date: str = "", start_time: str = "",
-         end_time: str = "", reason: str = "", details: str = ""):
+async def post(req, session):
     guard = admin_only(session, "/bookings")
     if guard:
         return guard
-    start_time, end_time = start_time.strip(), end_time.strip()
-    rid = parse_int(resource_id)
-    resource = get_resource(rid) if rid else None
-    label = reason if not details.strip() else f"{reason}: {details.strip()}"
-    if not resource:
-        err = "Choose a resource to block."
-    elif reason not in BLOCK_REASONS:
+    f = await req.form()
+    v = {"d": (f.get("booking_date") or f.get("d") or "").strip(),
+         "start": (f.get("start_time") or f.get("start") or "").strip(),
+         "end": (f.get("end_time") or f.get("end") or "").strip(),
+         "reason": f.get("reason", ""), "details": (f.get("details") or "").strip()[:120],
+         "repeat": f.get("repeat", "") if f.get("repeat") in ("daily", "weekly") else "",
+         "until": f.get("until", ""),
+         "rids": list(dict.fromkeys(str(parse_int(x)) for x in f.getlist("rid") if parse_int(x)))}
+    label = _block_label(v["reason"], v["details"])
+    by_id = {str(r["resource_id"]): r for r in list_resources(active_only=True)}
+    rooms = [by_id[r] for r in v["rids"] if r in by_id]
+    days = _block_dates(v["d"], v["repeat"], v["until"])
+    err = None
+    if not rooms:
+        err = "Choose at least one room to block."
+    elif len(rooms) > MAX_BLOCK_ROOMS:
+        err = f"Block up to {MAX_BLOCK_ROOMS} rooms at once."
+    elif v["reason"] not in BLOCK_REASONS:
         err = "Choose a reason for the block."
+    elif v["reason"] == "Other" and not v["details"]:
+        err = "Say what the block is for: with Other, the details are what everyone sees."
+    elif v["repeat"] and not parse_date(v["until"]):
+        err = "Choose the date the block repeats until."
     else:
-        err = booking_error(booking_date, start_time, end_time, label, open_hour=OPEN_HOUR, close_hour=CLOSE_HOUR)
-    if not err and has_clash(rid, booking_date, start_time, end_time):
-        err = (f'{resource["resource_name"]} is already booked or blocked during that time. '
-               "Cancel or move that booking first, then block it.")
-    if not err and not create_booking(rid, current_user(session)["user_id"], booking_date.strip(),
-                                      start_time, end_time, label, status="blocked"):
+        err = booking_error(v["d"], v["start"], v["end"], label, open_hour=OPEN_HOUR, close_hour=CLOSE_HOUR)
+    if err:
+        return _block_form(session, v, err)
+
+    end = parse_time(v["end"], end_of_day=True)
+    in_way = [b for b in bookings_in_the_way_many([r["resource_id"] for r in rooms], days[0], days[-1],
+                                                  v["start"], end) if b["booking_date"] in days]
+    already = [b for b in in_way if b["status"] == "blocked"]
+    if already:
+        listed = "; ".join(f'{b["resource_name"]} {_pretty_date(b["booking_date"], "%a %d %b")} '
+                           f'{b["start_time"]}–{b["end_time"]}' for b in already[:4])
+        return _block_form(session, v, f"Some of those times are already blocked ({listed}"
+                           + (" and more" if len(already) > 4 else "") + "). Edit that block, or choose other times.")
+    affected = [b for b in in_way if b["status"] in ("confirmed", "pending")]
+    if affected and f.get("confirm") != "1":
+        return _block_form(session, v, review=affected)
+
+    me = current_user(session)["user_id"]
+    for b in affected:                      # make room: cancel what is booked, with the reason
+        confirmed = b["status"] == "confirmed"
+        set_booking_status(b["booking_id"], "cancelled" if confirmed else "declined",
+                           note=f"Cancelled by an admin: {label}" if confirmed
+                           else f"Room taken out of use: {label}")
+        log_activity(me, "booking.cancelled" if confirmed else "request.declined",
+                     _what(b) + f" · to block it: {label}", booking_id=b["booking_id"])
+    made, failed = 0, []
+    for r in rooms:
+        for day in days:
+            if create_booking(r["resource_id"], me, day, v["start"], end, label, status="blocked"):
+                made += 1
+                log_activity(me, "block.created", f'{r["resource_name"]} · {_pretty_date(day, "%a %d %b")} '
+                             f'{v["start"]}–{end} · {label}', resource_id=r["resource_id"])
+            else:
+                failed.append(f'{r["resource_name"]} {_pretty_date(day, "%a %d %b")}')
+    what = (f'{rooms[0]["resource_name"]}' if len(rooms) == 1 else f"{len(rooms)} rooms")
+    when = (_pretty_date(days[0]) if len(days) == 1 else
+            f'{len(days)} days, {_pretty_date(days[0], "%d %b")} to {_pretty_date(days[-1], "%d %b")}')
+    text = (f"{what} blocked {v['start']}–{end}, {when} ({label}). Nobody can book it then."
+            + (f" {len(affected)} booking{'s' if len(affected) != 1 else ''} cancelled; "
+               "the people affected can see why." if affected else "")
+            + (f" Not blocked, booked a moment ago: {', '.join(failed[:4])}." if failed else ""))
+    return go("/blocks", text, "warn" if failed else "ok")
+
+
+@rt("/blocks/{bid}/edit")
+def get(bid: int, session, msg: str = "", kind: str = "error"):
+    guard = admin_only(session, "/blocks")
+    if guard:
+        return guard
+    b = get_booking(bid)
+    if not b or b["status"] != "blocked":
+        return go("/blocks", "That block could not be found.", "error")
+    if _has_ended(b):
+        return go("/blocks", "That block is over, so it cannot be changed.", "error")
+    reason, details = _split_label(b["purpose"])
+    form = Form(
+        Div(Field("booking_date", value=b["booking_date"], type="date", min=date.today().isoformat(), label="Date"),
+            Field("start_time", value=b["start_time"], type="time", step=1800, label="From"),
+            Field("end_time", value=_end_of(b), type="time", step=1800, label="Until",
+                  help_text="24:00 is midnight at the end of the day"),
+            SelectField("reason", list(BLOCK_REASONS), value=reason, label="Reason"),
+            Field("details", value=details, label="Details", placeholder="e.g. projector repair, MSc exam"),
+            cls="form-grid"),
+        Button("Save changes", cls="btn btn-primary", style="margin-top:18px"),
+        A("Cancel", href="/blocks", cls="btn btn-ghost", style="margin-top:18px;margin-left:8px"),
+        method="post", action=f"/blocks/{bid}/edit")
+    return Page(f'Edit block: {b["resource_name"]}', *([Alert(msg, kind)] if msg else []),
+                Card("Change the time or the reason", form,
+                     hint=f'Blocked by {b["user_name"]}'),
+                active="/blocks", user=current_user(session))
+
+
+@rt("/blocks/{bid}/edit")
+def post(bid: int, session, booking_date: str = "", start_time: str = "", end_time: str = "",
+         reason: str = "", details: str = ""):
+    guard = admin_only(session, "/blocks")
+    if guard:
+        return guard
+    b = get_booking(bid)
+    if not b or b["status"] != "blocked" or _has_ended(b):
+        return go("/blocks", "That block could not be changed.", "error")
+    start_time, end_time, details = start_time.strip(), end_time.strip(), details.strip()[:120]
+    label = _block_label(reason, details)
+    err = ("Choose a reason for the block." if reason not in BLOCK_REASONS else
+           "Say what the block is for: with Other, the details are what everyone sees."
+           if reason == "Other" and not details else
+           booking_error(booking_date, start_time, end_time, label, open_hour=OPEN_HOUR, close_hour=CLOSE_HOUR))
+    end = parse_time(end_time, end_of_day=True)
+    if not err:
+        hit = bookings_in_the_way(b["resource_id"], booking_date.strip(), start_time, end, exclude_id=bid)
+        if hit:
+            err = (f"The new time overlaps {len(hit)} booking{'s' if len(hit) != 1 else ''} or block"
+                   f"{'s' if len(hit) != 1 else ''}. To cancel bookings, make a new block for that time instead.")
+    if not err and not update_block(bid, booking_date.strip(), start_time, end, label):
         err = "That time has just been booked by someone else."
     if err:
-        return go(f"/blocks/new?resource_id={rid}" if rid else "/blocks/new", err, "error")
-    log_activity(current_user(session)["user_id"], "block.created",
-                 f'{resource["resource_name"]} · {_pretty_date(booking_date.strip(), "%a %d %b")} '
-                 f"{start_time}–{end_time} · {label}", resource_id=rid)
-    return go("/blocks", f'{resource["resource_name"]} is blocked {start_time}–{end_time} on '
-              f"{_pretty_date(booking_date.strip())} ({label}). Nobody can book it then.")
+        return go(f"/blocks/{bid}/edit", err, "error")
+    log_activity(current_user(session)["user_id"], "block.changed",
+                 f'{b["resource_name"]} · {_pretty_date(booking_date.strip(), "%a %d %b")} {start_time}–{end} · {label}',
+                 resource_id=b["resource_id"], booking_id=bid)
+    return go("/blocks", f'Block updated: {b["resource_name"]}, {_pretty_date(booking_date.strip())} '
+              f"{start_time}–{end} ({label}).")
 
 
 # ---------------- Availability: a day's list, or the week as a calendar ----------------
@@ -2488,9 +3824,11 @@ def _booking_parts(b, user, staff, admin, back):
         rows += [("Booked by", "You" if mine else f'{b["user_name"]} ({b["university_id"]})'),
                  ("Purpose", b["purpose"] or "—")] + ([("Class size", f'{b["attendees"]} people')]
                                                       if b.get("attendees") else []) + [
-                 ("Status", StatusBadge(b["status"]))]
+                 ("Status", _status_badge(b))]
         if b.get("resource_department") and (admin or mine) and pending:
             rows.append(("Department", b["resource_department"]))
+        if b["status"] in ("declined", "cancelled") and b.get("decision_note"):
+            rows.append(("Why " + b["status"], b["decision_note"]))
         attended = _attendance(b)
         if attended:
             rows.append(("Attendance", attended))
@@ -2509,10 +3847,11 @@ def _booking_parts(b, user, staff, admin, back):
             buttons += [act("confirmed", "Approve", "btn-primary"), act("declined", "Decline", "btn-danger")]
         elif mine:
             buttons.append(act("cancelled", "Withdraw request", "btn-danger"))
-    elif b["status"] == "confirmed" and b["booking_date"] >= date.today().isoformat() and (mine or admin):
-        if mine:
-            buttons += _attendance_buttons(b, back=back)      # check in / check out, when open
-        if not b.get("checked_in"):
+    elif b["status"] == "confirmed" and (mine or admin) and (admin or not _has_ended(b)):
+        ended = _has_ended(b)
+        if mine and not ended:
+            buttons += _attendance_buttons(b, back=back)      # check in / check out, while it is on
+        if not b.get("checked_in") and not ended:
             buttons.append(act("cancelled", "Cancel booking", "btn-danger"))
         if admin:
             buttons.append(act("completed", "Mark completed", "btn-ghost"))
@@ -2521,6 +3860,8 @@ def _booking_parts(b, user, staff, admin, back):
                                 action=f'/bookings/{b["booking_id"]}/noshow?back={quote_plus(back)}'))
     future = (b["booking_date"] > date.today().isoformat() or
               (b["booking_date"] == date.today().isoformat() and b["end_time"] > datetime.now().strftime("%H:%M")))
+    if mine and not admin and not future and b["status"] in ("completed", "confirmed", "no_show"):
+        buttons.append(_book_again_link(b))
     if b["status"] == "confirmed" and not mine and not admin and future:
         buttons.append(A("Join waitlist", cls="btn btn-primary btn-sm",
                          href=f'/waitlist/join?rid={b["resource_id"]}&d={b["booking_date"]}'
@@ -2569,8 +3910,8 @@ def _booking_panel(b, session, back):
     parts = _booking_parts(b, user, staff, admin, back)
     r = get_resource(b["resource_id"]) or {}
     features = [f.strip() for f in (r.get("features") or "").split(",") if f.strip()]
-    status = ("Out of use" if parts["blocked"] else "Booked" if parts["private"] else
-              STATUS_LABELS.get(b["status"], b["status"]))
+    top = (Span("Out of use", cls="badge completed") if parts["blocked"] else
+           Span("Booked", cls="badge completed") if parts["private"] else _status_badge(b))
     where = " · ".join(x for x in (b["building"], r.get("floor"), b["room_code"]) if x)
     return Div(
         Div(Span(cls="ri-swatch", style=f'background:{parts["swatch"]}'),
@@ -2579,8 +3920,8 @@ def _booking_panel(b, session, back):
                     cls="ri-where")),
             Button("×", type="button", cls="ri-close", aria_label="Close"),
             cls="ri-head"),
-        Div(Span(status, cls="badge " + ("completed" if parts["blocked"] or parts["private"]
-                                         else b["status"])), cls="ri-status"),
+        Div(top, Span(f'Finished at {b["end_time"]}', cls="ri-next") if b["status"] == "confirmed"
+            and _has_ended(b) else None, cls="ri-status"),
         P(parts["note"], cls="ri-notes") if parts["note"] else None,
         Dl(*[x for k, v in parts["rows"] for x in (Dt(k), Dd(v))], cls="ri-facts"),
         Div(*parts["buttons"], cls="ri-actions") if parts["buttons"] else None,
@@ -2592,13 +3933,8 @@ def _booking_panel(b, session, back):
             Div(_info_button({"resource_id": b["resource_id"], "resource_name": b["resource_name"]},
                              label="More about this room"), cls="ri-actions", style="margin-top:10px"),
             cls="ri-section"),
-        Div(H3("Where it is"),
-            Div(Iframe(src=MAZEMAP_URL, title=f'Campus map around {b["building"]}', loading="lazy",
-                       referrerpolicy="no-referrer", allow="fullscreen"), cls="ri-mapframe"),
-            A(_icon_map(), "View on campus map", href=MAZEMAP_URL, target="_blank", rel="noopener noreferrer",
-              cls="btn btn-ghost ri-map"),
-            cls="ri-section"),
-        cls="ri",
+        _map_section(b, r.get("floor") or ""),
+        cls="ri", data_title=b["resource_name"],
     )
 
 
@@ -2683,9 +4019,41 @@ def _confirm_url(r, p):
     return url + (f'&people={p["people"]}' if p.get("people") else "")
 
 
-def _book_header(session, p, resources):
+def _book_page(session, user, *blocks):
+    """The page frame for all three views. Admins search rooms to block
+    them, not to book them, so their page is called Find a room."""
+    if is_admin(session):
+        return Page("Find a room", *blocks, active="/book", user=user,
+                    subtitle="Search rooms and times, then block one that needs to be kept free.")
+    return Page("Book a room", *blocks, active="/book", user=user,
+                subtitle="Search once, then see the list, the day or the week.")
+
+
+def _room_icon(r):
+    return Span(r["icon"], cls="rp-icon", aria_hidden="true")
+
+
+def _room_order(r):
+    """Rooms people book most first, equipment last, then by name."""
+    return BOOK_TYPE_ORDER.get(r["resource_type"], 9), r["resource_name"]
+
+
+def _room_select(rooms, rid):
+    """Week view: the one room to show, grouped by building."""
+    by_building = {}
+    for r in sorted(rooms, key=lambda r: r["resource_name"]):
+        by_building.setdefault(r["building"] or "Other", []).append(r)
+    opts = [Option("Choose a room…", value="", selected=not rid)]
+    for building, rs in sorted(by_building.items()):
+        opts.append(Optgroup(*[Option(r["resource_name"], value=str(r["resource_id"]),
+                                      selected=str(r["resource_id"]) == rid) for r in rs], label=building))
+    return Div(Label("Room", _for="rid"), Select(*opts, name="rid", id="rid"), cls="field room")
+
+
+def _book_header(session, p, resources, week_rooms=()):
     """Tabs for the three views and the search bar they share."""
     view = p["view"]
+    week = view == "week"
     types = sorted({r["resource_type"] for r in resources})
     buildings = sorted({r["building"] for r in resources if r["building"]})
     tabs = Div(*[A(label, href=_book_url(p, view=v, limit=BOOK_PAGE_SIZE),
@@ -2693,16 +4061,26 @@ def _book_header(session, p, resources):
                cls="cal-toggle", role="group", aria_label="View")
     timed = view == "list"
     fields = [
-        Field("d", value=p["d"], type="date", label="Date" if view != "week" else "Week of",
-              min=date.today().isoformat() if view == "list" else None),
+        Field("d", value=p["d"], type="date", label="Week of" if week else "Date",
+              min=date.today().isoformat() if timed else None),
         Field("start", value=p["start"], type="time", step=1800, label="From", data_future_on="d") if timed else None,
         Field("end", value=p["end"], type="time", step=1800, label="Until", data_after="start") if timed else None,
-        Field("people", value=str(p["people"] or ""), type="number", min=1, max=999, label="People",
-              placeholder="any"),
+        _room_select(week_rooms, p["rid"]) if week else None,
+        None if week else Field("people", value=str(p["people"] or ""), type="number", min=1, max=999,
+                                label="People", placeholder="any"),
         SelectField("rtype", types, value=p["rtype"], blank="Any type", label="Type"),
         SelectField("building", buildings, value=p["building"], blank="Any building", label="Building"),
         Field("q", value=p["q"], type="search", label="Search", placeholder="Room, code or equipment"),
     ]
+    actions = Div(
+        Label(Input(type="checkbox", name="access", value="1", checked=bool(p["access"])), " Step-free access",
+              cls="rp-toggle"),
+        Label(Input(type="checkbox", name="taken", value="1", checked=bool(p["taken"])), " Show booked rooms too",
+              cls="rp-toggle") if timed else None,
+        Span(cls="spacer"),
+        Button("Search", cls="btn btn-primary"),
+        A("Clear", href=f"/book?view={view}", cls="btn btn-ghost"),
+        cls="book-actions")
     quick = Div(
         Span("Quick:", cls="bq-label"),
         *[Button(label, type="button", cls="chip", data_preset=key) for key, label in
@@ -2714,15 +4092,7 @@ def _book_header(session, p, resources):
         cls="book-quick") if timed else None
     form = Form(
         Hidden(name="view", value=view),
-        Hidden(name="rid", value=p["rid"]) if p["rid"] and view == "week" else None,
-        Div(*[f for f in fields if f is not None], cls="book-bar"),
-        Div(Label(Input(type="checkbox", name="access", value="1", checked=bool(p["access"])), " Step-free access",
-                  cls="rp-toggle"),
-            Label(Input(type="checkbox", name="taken", value="1", checked=bool(p["taken"])), " Show booked rooms too",
-                  cls="rp-toggle") if timed else None,
-            Button("Search", cls="btn btn-primary"),
-            A("Clear", href=f"/book?view={view}", cls="btn btn-ghost"),
-            cls="book-actions"),
+        Div(*[f for f in fields if f is not None], actions, cls=f"book-bar {view}"),
         quick,
         method="get", action="/book", cls="book-form", id="book-form",
     )
@@ -2738,6 +4108,17 @@ def _book_again(user, resources):
     return [by_id[rid] for rid, _ in counts.most_common(4) if rid in by_id][:3]
 
 
+def _room_chip(r, href):
+    return A(Span(r["icon"], cls="chip-icon", aria_hidden="true"), r["resource_name"], href=href, cls="chip")
+
+
+def _show_more(p, total, shown):
+    if total <= shown:
+        return None
+    return A(f"Show {min(BOOK_PAGE_SIZE, total - shown)} more", href=_book_url(p, limit=p["limit"] + BOOK_PAGE_SIZE),
+             cls="rp-more", style="display:block;text-align:center;text-decoration:none")
+
+
 def _book_list(session, p, msg="", kind="info"):
     user = current_user(session)
     staff, admin = is_staff(session), is_admin(session)
@@ -2751,12 +4132,10 @@ def _book_list(session, p, msg="", kind="info"):
         again = _book_again(user, everything)
         if again:
             blocks.append(Div(Span("Book again:", cls="bq-label"),
-                              *[A(f'{r["icon"]} {r["resource_name"]}', href=_confirm_url(r, p), cls="chip")
-                                for r in again], cls="book-again"))
+                              *[_room_chip(r, _confirm_url(r, p)) for r in again], cls="book-again"))
     if err:
         blocks.append(Alert(err, "error"))
-        return Page("Book a room", *blocks, subtitle="Search once, then see the list, the day or the week.",
-                    active="/book", user=user)
+        return _book_page(session, user, *blocks)
 
     got = _together(taken=lambda: booked_resource_ids(p["d"], p["start"], p["end"]),
                     blocked=lambda: blocked_resources(p["d"], p["start"], p["end"]))
@@ -2815,7 +4194,7 @@ def _book_list(session, p, msg="", kind="info"):
             act = None
         where = " · ".join(x for x in (r["building"], r.get("floor"), r["room_code"]) if x)
         return Div(
-            Span(r["icon"], cls="rp-icon", aria_hidden="true"),
+            _room_icon(r),
             Div(Div(r["resource_name"], Span("Best match", cls="badge confirmed bm") if best else None, cls="bl-name"),
                 Div(where, cls="bl-meta"),
                 Div(f'{r["resource_type"]} · {r["capacity"]} {"person" if r["capacity"] == 1 else "people"}'
@@ -2852,59 +4231,119 @@ def _book_list(session, p, msg="", kind="info"):
         f"{summary} · {when}",
         suggestions,
         Div(*shown, cls="bl-list") if shown else P("No rooms match. Try fewer filters.", cls="muted"),
-        A(f"Show {min(BOOK_PAGE_SIZE, total - len(shown))} more", href=_book_url(p, limit=p["limit"] + BOOK_PAGE_SIZE),
-          cls="rp-more", style="display:block;text-align:center;text-decoration:none") if total > len(shown) else None,
+        _show_more(p, total, len(shown)),
         P(f"Left out: {why}." + ("" if p["taken"] else " "),
           A("Show booked rooms too", href=_book_url(p, taken="1")) if not p["taken"] and left_out["already booked"]
           else None, cls="cal-more") if why else None,
         hint=("Smallest room that fits first; your own department's before others" if p["people"]
               else "Add how many people to see the best fit first")))
-    return Page("Book a room", *blocks, subtitle="Search once, then see the list, the day or the week.",
-                active="/book", user=user)
+    return _book_page(session, user, *blocks)
+
+
+def _mins_of(t, end=False):
+    """'09:30' -> 570. An end time of 00:00 or 24:00 is midnight at the end of the day."""
+    m = minutes_between("00:00", t)
+    return 1440 if end and m == 0 else m
+
+
+def _hm(m):
+    return f"{m // 60:02d}:{m % 60:02d}"
+
+
+def _first_free(slots, rule, d, length=60, now=None):
+    """The first half-hour start on day d when the room is free for `length`
+    minutes, within its opening hours and not already past. None if full."""
+    now = now or datetime.now()
+    lo, hi = rule.open_hour * 60, rule.close_hour * 60
+    if d == now.date().isoformat():
+        lo = max(lo, -(-(now.hour * 60 + now.minute) // 30) * 30)
+    taken = [(_mins_of(s["start_time"]), _mins_of(s["end_time"], end=True)) for s in slots]
+    for start in range(lo, hi - min(length, hi - lo) + 1, 30):
+        end = min(start + length, hi)
+        if end > start and all(end <= a or start >= b for a, b in taken):
+            return _hm(start), _hm(end)
+    return None
+
+
+def _day_bar(slots, rule, staff, uid, d):
+    """One room's day as a bar across its opening hours: free in blue,
+    booked in grey, yours in black, out of use striped, and a line at now."""
+    lo, hi = rule.open_hour * 60, rule.close_hour * 60
+    span = max(hi - lo, 1)
+    pct = lambda m: max(0.0, min(100.0, (m - lo) / span * 100))
+    segs, words = [], []
+    for s in slots:
+        a, b = _mins_of(s["start_time"]), _mins_of(s["end_time"], end=True)
+        mine = str(s.get("user_id")) == str(uid)
+        who = ("Out of use" + (f': {s["purpose"]}' if s.get("purpose") else "") if s.get("blocked")
+               else "You" if mine else s["user_name"] if staff else "Booked")
+        label = f'{s["start_time"]}–{s["end_time"]} {who}'
+        words.append(label)
+        segs.append(Span(cls="dseg" + (" blocked" if s.get("blocked") else " mine" if mine else ""),
+                         style=f"left:{pct(a):.2f}%;width:{pct(b) - pct(a):.2f}%", title=label))
+    now = datetime.now()
+    if d == now.date().isoformat() and lo <= now.hour * 60 + now.minute < hi:
+        segs.append(I(cls="dnow", style=f"left:{pct(now.hour * 60 + now.minute):.2f}%"))
+    used = sum(min(_mins_of(s["end_time"], end=True), hi) - max(_mins_of(s["start_time"]), lo) for s in slots)
+    left = round(max(span - used, 0) / 30) / 2          # to the half hour
+    text = (" · ".join(words) + f" · {left:g} hrs free") if slots else (
+        "Free all day" if rule.always_open else f"Free {rule.hours_text}")
+    return Div(Div(Span(_hm(lo)), Div(*segs, cls="dbar", role="img", aria_label=text),
+                   Span("24:00" if hi >= 1440 else _hm(hi)), cls="dbar-wrap"),
+               Div(text, cls="dbar-text"))
 
 
 def _book_day(session, p):
     user = current_user(session)
     staff, admin = is_staff(session), is_admin(session)
     everything = list_resources(active_only=True)
-    rooms = [r for r in _filter_rooms(everything, p) if r["capacity"] >= (p["people"] or 1)]
+    # Students cannot book the staff-only teaching spaces, so they are left out.
+    bookable = everything if admin else _bookable(everything, user["role"])
+    hidden = len(everything) - len(bookable)
+    rooms = sorted((r for r in _filter_rooms(bookable, p) if r["capacity"] >= (p["people"] or 1)), key=_room_order)
     d = p["d"]
-    rows = []
     booked = slots_on(d)                        # one query for every resource's slots
-    for r in rooms:
+    rows = []
+    for r in rooms[:p["limit"]]:
         slots = booked.get(r["resource_id"], [])
-        used = sum(_hours(s["start_time"], s["end_time"]) for s in slots)
         rule = rule_for(r["resource_type"])
-        # A block shows its reason to everyone, so people know why it cannot be booked.
-        # Privacy: only staff see who made a booking. Students just see the slot is taken.
-        slot_spans = [Span(f'{s["start_time"]}–{s["end_time"]} Unavailable: {s["purpose"]}', cls="slot blocked")
-                      if s.get("blocked") else
-                      Span(f'{s["start_time"]}–{s["end_time"]} ' + (s["user_name"] if staff else "Booked"),
-                           cls="slot") for s in slots]
-        if not slot_spans:
-            slot_spans = [Span("Free all day" if rule.always_open else f"Free {rule.hours_text}", cls="slot free")]
+        where = " · ".join(x for x in (r["building"], r["room_code"]) if x)
+        if admin:
+            act = A("Block", href=f'/blocks/new?resource_id={r["resource_id"]}&d={d}', cls="btn btn-ghost btn-sm")
+        elif rule.staff_only and not staff:
+            act = Span("Staff only", cls="badge completed")
+        else:
+            first = _first_free(slots, rule, d)
+            act = (A("Book", href=_confirm_url(r, {**p, "start": first[0], "end": first[1]}),
+                     cls="btn btn-primary btn-sm", title=f"Starts at the first free hour, {first[0]}")
+                   if first else Span("Full", cls="badge cancelled"))
         rows.append(Tr(
-            Cell(f'{r["icon"]} {r["resource_name"]}', f'{r["building"]} {r["room_code"]} · {rule.hours_text}'),
-            Td(*slot_spans),
-            Td(f'{max((rule.close_hour - rule.open_hour) - used, 0):g} hrs free'),
+            Td(Div(_room_icon(r), Div(Div(r["resource_name"], cls="cell-main"), Div(where, cls="cell-sub")),
+                   cls="day-room")),
+            Td(_day_bar(slots, rule, staff, user["user_id"], d)),
             # The buttons sit in a flex row INSIDE the cell: making the cell itself
             # a flex box takes it out of the table layout and breaks the row lines.
             Td(Div(_info_button(r, label="Info"),
                    A("Week", href=_book_url(p, view="week", rid=str(r["resource_id"]), week=d),
                      cls="btn btn-ghost btn-sm"),
-                   A("Block", href=f'/blocks/new?resource_id={r["resource_id"]}&d={d}', cls="btn btn-ghost btn-sm")
-                   if admin else
-                   Span("Staff only", cls="badge completed") if rule.staff_only and not staff else
-                   A("Book", href=f'/bookings/new?resource_id={r["resource_id"]}&d={d}', cls="btn btn-primary btn-sm"),
-                   cls="row-actions", style="flex-wrap:nowrap")),
+                   act, cls="row-actions", style="flex-wrap:nowrap;justify-content:flex-end")),
         ))
+    legend = Div(Span(I(cls="lg-free"), "Free"), Span(I(cls="lg-booked"), "Booked"),
+                 Span(I(cls="lg-mine"), "Yours"), Span(I(cls="lg-blocked"), "Out of use"),
+                 Span(I(cls="lg-now"), "Now") if d == date.today().isoformat() else None,
+                 cls="wcal-legend")
     pretty = _pretty_date(d, "%A %d %B %Y")
-    return Page(
-        "Book a room", *_book_header(session, p, everything),
-        Card(f"{len(rooms)} rooms on {pretty}", DataTable(["Resource", "Booked slots", "Free hours", ""], rows,
-                                                           empty_msg="No rooms match. Try fewer filters.")),
-        subtitle="Search once, then see the list, the day or the week.",
-        active="/book", user=user,
+    return _book_page(
+        session, user, *_book_header(session, p, bookable),
+        Card(f"{len(rooms)} room{'s' if len(rooms) != 1 else ''} on {pretty}",
+             DataTable(["Room", "Opening hours today" if d == date.today().isoformat() else "Opening hours", ""],
+                       rows, empty_msg="No rooms match. Try fewer filters."),
+             _show_more(p, len(rooms), len(rows)),
+             legend,
+             P(f"{hidden} lecture halls and classrooms are for staff only, so they are not shown.", cls="cal-more")
+             if hidden and not admin else None,
+             hint="Book starts at the room's first free hour; you can change it on the next step"
+             if not admin else None),
     )
 
 
@@ -2919,15 +4358,34 @@ def _book_week(session, p, msg="", kind="info"):
     got = _together(resources=lambda: list_resources(active_only=True),
                     rows=lambda: bookings_between(days[0].isoformat(), days[-1].isoformat()))
     resources = got["resources"]
-    shown = [r for r in _filter_rooms(resources, p) if r["capacity"] >= (p["people"] or 1)]
+    bookable = resources if admin else _bookable(resources, user["role"])
+    pickable = sorted(_filter_rooms(bookable, p), key=_room_order)
+    # One room at a time: every room at once is too crowded to read.
     chosen = next((r for r in resources if str(r["resource_id"]) == p["rid"]), None)
-    keep = {r["resource_id"] for r in ([chosen] if chosen else shown)}
+    if chosen and chosen not in pickable and (p["rtype"] or p["building"] or p["q"] or p["access"]):
+        chosen = pickable[0] if pickable else None          # the search changed: follow it
+    if not chosen and not p["rid"] and not admin:
+        again = _book_again(user, pickable)                 # start on the room you book most
+        chosen = again[0] if again else None
+    options = pickable + ([chosen] if chosen and chosen not in pickable else [])
+    p = {**p, "rid": str(chosen["resource_id"]) if chosen else ""}
+    blocks = ([Alert(msg, kind)] if msg else []) + _book_header(session, p, bookable, week_rooms=options)
+
+    if not chosen:
+        start = (_book_again(user, pickable) if not admin else []) or pickable[:6]
+        blocks.append(Card(
+            "Choose a room to see its week",
+            P("Pick one in Room above, or start with one of these:", cls="muted") if start else
+            P("No rooms match. Try fewer filters.", cls="muted"),
+            Div(*[_room_chip(r, _book_url(p, view="week", rid=str(r["resource_id"]), week=monday.isoformat()))
+                  for r in start[:6]], cls="book-again", style="margin:0")))
+        return _book_page(session, user, *blocks)
+
     full = p["hours"] == "all"
     here = _book_url(p, view="week", week=monday.isoformat())
-
     events, details = [], []
     for b in got["rows"]:
-        if b["resource_id"] not in keep:
+        if b["resource_id"] != chosen["resource_id"]:
             continue
         mine = b["user_id"] == user["user_id"]
         if b["status"] == "pending" and not (mine or admin):
@@ -2944,7 +4402,9 @@ def _book_week(session, p, msg="", kind="info"):
         events.append({
             "day": day, "start": minutes_between("00:00", b["start_time"]),
             "end": minutes_between("00:00", b["end_time"]) or 1440,
-            "title": b["resource_name"], "sub": f'{b["start_time"]}–{b["end_time"]} · {who}',
+            # One room, so each entry says who has it (or why it is out of use).
+            "title": who + (" (request)" if b["status"] == "pending" else ""),
+            "sub": f'{b["start_time"]}–{b["end_time"]}',
             "colours": colours, "cls": cls, "detail": f'd-{b["booking_id"]}',
             "tip": f'{b["resource_name"]}, {b["start_time"]}–{b["end_time"]}: {who}',
             # Clicking it opens the side panel (the <template> is the fallback).
@@ -2952,27 +4412,18 @@ def _book_week(session, p, msg="", kind="info"):
         })
         details.append(_calendar_detail(b, user, staff, admin, here))
 
-    # Compact by default: 08:00-20:00, or the chosen resource's opening hours.
-    closed = None
-    first, last = 8, 20
-    if chosen or p["rtype"]:
-        rule = rule_for(chosen["resource_type"] if chosen else p["rtype"])
-        closed = (rule.open_hour, rule.close_hour)
-        if not rule.always_open:
-            first, last = rule.open_hour, rule.close_hour
+    # Compact by default: the room's opening hours, or 08:00-20:00 if always open.
+    rule = rule_for(chosen["resource_type"])
+    closed = (rule.open_hour, rule.close_hour)
+    first, last = (8, 20) if rule.always_open else (rule.open_hour, rule.close_hour)
     if full:
         first, last = 0, 24
     timed = [e for e in events if e["end"] - e["start"] < 12 * 60]
     outside = sum(1 for e in timed if e["start"] < first * 60 or e["end"] > last * 60)
 
-    # An empty slot: admins block it; everyone else books it (the chosen room,
-    # or the list of rooms free at that time).
-    if admin:
-        new_url = "/blocks/new" + (f'?resource_id={chosen["resource_id"]}' if chosen else "")
-    elif chosen:
-        new_url = f'/bookings/new?resource_id={chosen["resource_id"]}'
-    else:
-        new_url = _book_url({**p, "d": "", "start": "", "end": "", "week": ""}, view="list")
+    # An empty slot: admins block it; everyone else books it.
+    new_url = (f'/blocks/new?resource_id={chosen["resource_id"]}' if admin
+               else f'/bookings/new?resource_id={chosen["resource_id"]}')
     now = datetime.now()
 
     def week_link(label, d):
@@ -2984,33 +4435,31 @@ def _book_week(session, p, msg="", kind="info"):
     bar = Div(H2(title), Span(cls="spacer"),
               week_link("← Previous", monday - timedelta(days=7)), week_link("This week", today),
               week_link("Next →", monday + timedelta(days=7)),
-              A("Working hours" if full else "All 24 hours", href=hours_link, cls="btn btn-ghost btn-sm"),
+              A("Opening hours" if full else "All 24 hours", href=hours_link, cls="btn btn-ghost btn-sm"),
               cls="cal-bar")
     more = (P(f"{outside} booking{'s' if outside != 1 else ''} this week fall outside "
               f"{first:02d}:00–{last:02d}:00. ", A("Show all 24 hours", href=hours_link), cls="cal-more")
             if outside and not full else None)
-    legend = Div(*[Span(I(style=f"background:{bg};box-shadow:inset 0 0 0 1px {fg}33"), name)
-                   for name, (bg, fg) in BUILDING_COLOURS.items()],
-                 *([Span(I(style=f"background:{OTHER_COLOUR[0]}"), "Booked by someone else")] if not staff else []),
-                 Span(I(style="background:repeating-linear-gradient(135deg,#e4ded2 0 3px,#f3efe7 3px 6px)"), "Out of use"),
-                 Span(I(style="box-shadow:inset 0 0 0 2px #161616"), "Yours"),
-                 Span("Click a booking for details · click an empty slot to " + ("block it" if admin else "book it")),
+    swatch = BUILDING_COLOURS.get(chosen["building"], OTHER_COLOUR)
+    legend = Div(Span(I(style=f"background:{OTHER_COLOUR[0]}"), "Booked"),
+                 Span(I(style=f"background:{swatch[0]};box-shadow:inset 0 0 0 2px #161616"), "Yours"),
+                 Span(I(style="background:repeating-linear-gradient(135deg,#e4ded2 0 3px,#f3efe7 3px 6px)"),
+                      "Out of use"),
+                 Span("Click a booking for details · click an empty slot to " + ("block it" if admin else "book it"),
+                      cls="lg-tip"),
                  cls="wcal-legend")
-    focus = (Div(Span(f'Showing only {chosen["resource_name"]}: {rule_for(chosen["resource_type"]).summary}'),
-                 _info_button(chosen, label="Info"),
-                 A("Show all rooms", href=_book_url(p, view="week", rid=""), cls="btn btn-ghost btn-sm"),
-                 cls="alert info", style="display:flex;gap:10px;align-items:center;flex-wrap:wrap")
-             if chosen else None)
-    return Page(
-        "Book a room", *([Alert(msg, kind)] if msg else []), *_book_header(session, p, resources), focus,
-        Card(f"Week · {len(keep)} room{'s' if len(keep) != 1 else ''}", bar,
-             WeekCalendar(days, first, last, events, today=today,
-                          now_minutes=now.hour * 60 + now.minute, closed=closed, new_url=new_url),
-             more, legend, hint="Pick a room's Week button to see only that room"),
-        *details, CalendarDialog(),
-        subtitle="Search once, then see the list, the day or the week.",
-        active="/book", user=user,
-    )
+    where = " · ".join(x for x in (chosen["building"], chosen.get("floor"), chosen["room_code"]) if x)
+    room = Div(_room_icon(chosen),
+               Div(f'{where} · {chosen["capacity"]} {"person" if chosen["capacity"] == 1 else "people"} · '
+                   f'{rule.summary}', cls="bl-meta"),
+               Div(_info_button(chosen, label="Info"), cls="row-actions", style="margin-left:auto"),
+               cls="book-room wk-room")
+    blocks.append(Card(
+        chosen["resource_name"], room, bar,
+        WeekCalendar(days, first, last, events, today=today,
+                     now_minutes=now.hour * 60 + now.minute, closed=closed, new_url=new_url),
+        more, legend))
+    return _book_page(session, user, *blocks, *details, CalendarDialog())
 
 
 @rt("/book")
@@ -3045,6 +4494,142 @@ def get(req):
     return RedirectResponse("/book?view=week" + (f"&{q}" if q else ""), status_code=303)
 
 
+# ---------------- Help and privacy ----------------
+# How booking works, and what happens to people's data: the stakeholder's
+# "privacy preservation" criterion, in plain words. Readable before signing in.
+# Every number on it comes from the settings the app itself uses, so it
+# cannot drift out of step with the rules.
+HELP_UPDATED = "2 December 2026"
+
+
+@rt("/help")
+def get(session):
+    user = current_user(session)
+    role = user["role"] if user else None
+
+    def hours(n):
+        return f"{n:g} hour{'' if n == 1 else 's'}"
+    rules = [Tr(Td(name), Td(r.hours_text), Td(hours(r.max_hours)),
+                Td("once" if r.per_day == 1 else f"{r.per_day} times"),
+                Td(f"up to {r.max_days_ahead // 7} weeks ahead" if r.max_days_ahead else "any time"),
+                Td("Staff only, with the class size" if r.staff_only else "Everyone"))
+             for name, r in TYPE_RULES.items()]
+    who = [
+        ("That a room is booked at a time", "Everyone's", "Everyone's", "Everyone's"),
+        ("Who booked it, and why", "Their own only", "Everyone's", "Everyone's"),
+        ("Requests waiting for approval", "Their own only", "Their own only", "Everyone's"),
+        ("Why a room is out of use", "Everyone's", "Everyone's", "Everyone's"),
+        ("The screen by the room", "Free or in use, never who booked it", "The same", "The same"),
+        ("Reports and the activity log", "No", "No", "Yes"),
+    ]
+    stored = [
+        ("Your name, university ID, department and course", "To show who a booking belongs to and apply "
+         "department rules", "While you have an account"),
+        ("Your bookings and requests: room, time, purpose, check-in and check-out times, class size",
+         "To run the booking and stop double-booking", "While you have an account"),
+        ("Why a request was declined or a booking cancelled by an admin", "So you know why", "With the booking"),
+        ("Your waitlist places", "To offer you a room that frees up", "With your account"),
+        ("Activity log entries (bookings, decisions, blocks, downloads)", "So decisions can be checked, admins' "
+         f"included", f"{KEEP_ACTIVITY_DAYS // 365} year"),
+        ("Sign-ins, including failed ones (email partly hidden, never the password)",
+         "To spot password guessing", f"{KEEP_SIGNINS_DAYS} days"),
+    ]
+    sections = [
+        ("booking", "Booking a room"), ("approval", "When it needs approval"), ("checking-in", "Checking in"),
+        ("changes", "If your booking changes"), ("waitlist", "The waitlist"), ("signing-in", "Signing in"),
+        ("privacy", "Your privacy"),
+    ]
+    if role in ("staff", "admin"):
+        sections.insert(0, ("your-role", "For staff" if role == "staff" else "For admins"))
+
+    def section(anchor, title, *body):
+        return Div(Card(title, *body), id=anchor, cls="help-section")
+
+    role_card = None
+    if role == "staff":
+        role_card = section("your-role", "For staff",
+            Ul(Li("Lecture halls and classrooms are for teaching: only staff can book them, up to 12 weeks ahead, "
+                  "and you give the class size, which must fit the room."),
+               Li("My bookings has a Mine / Everyone switch: Everyone shows who has a room, read only."),
+               Li("Room displays (under Bookings) opens the check-in code screen for any room, for the screen "
+                  "by its door."), cls="help-list"))
+    elif role == "admin":
+        role_card = section("your-role", "For admins",
+            Ul(Li("Admins do not book rooms. To keep a room free, use Block a resource: one room or several, once "
+                  "or repeating. If people have booked those times you see who first, and they are told why."),
+               Li("Requests: approve or decline with a reason the person sees. Undecided requests close when "
+                  "their slot starts."),
+               Li("Rooms: add, edit or close a room. Closing a room with bookings asks first, then cancels them "
+                  "with the reason."),
+               Li("The activity log records everyone's actions, yours included; Security shows failed sign-ins "
+                  "and wrong room codes."), cls="help-list"))
+
+    return Page(
+        "Help and privacy",
+        Nav(*[A(t, href=f"#{a}", cls="chip") for a, t in sections], cls="help-toc", aria_label="On this page"),
+        role_card,
+        section("booking", "Booking a room",
+                Ul(Li("Use ", A("Book a room", href="/book"), ": search by time, group size, type or building, "
+                      "then choose Book. The smallest room that fits your group comes first."),
+                   Li("Need step-free access? Tick Step-free access on Book a room. Each room's Info panel says "
+                      "how to get there and what it has, such as a hearing loop."),
+                   Li("You can change or cancel your own booking until it starts: open it in My bookings."),
+                   Li("Each kind of room has its own rules, shown on every room:"), cls="help-list"),
+                DataTable(["Type", "Open", "Longest booking", "Per person, per room, per day", "How far ahead",
+                           "Who can book"], rules)),
+        section("approval", "When a booking needs approval",
+                Ul(Li("Holding two rooms at the same time, or booking a room that belongs to another department, "
+                      "sends a request to an admin instead of booking straight away."),
+                   Li("Open to everyone: rooms owned by " + " and ".join(SHARED_DEPARTMENTS) + ". Other "
+                      "departments' rooms need approval unless they are yours."),
+                   Li("Say why in Purpose. A request does not hold the room until it is approved."),
+                   Li(f"You can have up to {MAX_PENDING_REQUESTS} requests waiting at once."), cls="help-list")),
+        section("checking-in", "Checking in, checking out and no-shows",
+                Ul(Li("Check in with the 4-digit code on the screen by the room. It changes every 20 seconds, "
+                      "so it shows you are really there. It checks you in as soon as you type the 4th digit."),
+                   Li(f"You can check in up to {CHECK_IN_EARLY} minutes early if the room is free."),
+                   Li(f"Check in within {NO_SHOW_AFTER} minutes of the start (the check-in page shows the time), or "
+                      "the booking is released as a no-show so someone else can use the room."),
+                   Li(f"After {CHECKIN_TRIES} wrong codes, check-in pauses for {CHECKIN_LOCKOUT // 60} minutes; "
+                      "staff at the desk can check you in."),
+                   Li("Leaving early? Check out, and the rest of your time is freed for others."), cls="help-list")),
+        section("changes", "If your booking changes",
+                Ul(Li("An admin may need a room for maintenance, an exam or an event, or may close a room. If that "
+                      "affects your booking it is cancelled, and My bookings shows why (for example "
+                      "“Cancelled by an admin: Maintenance”)."),
+                   Li("A declined request shows the reason the admin gave."),
+                   Li("A request nobody decides before its slot starts closes as “Not decided in time”."),
+                   cls="help-list")),
+        section("waitlist", "The waitlist",
+                Ul(Li("If a room is taken, join its waitlist. If it frees up, the first person waiting is offered "
+                      f"it and has {OFFER_MINUTES} minutes to claim it. The offer appears at the top of every page, "
+                      "with a countdown."),
+                   Li("If you already have something at that time, you can claim it as a request instead."),
+                   Li(f"You can wait for up to {MAX_WAITS} slots at once."), cls="help-list")),
+        section("signing-in", "Signing in",
+                Ul(Li(f"You are signed out after {SESSION_HOURS} hours, so a shared computer is not left signed in."),
+                   Li(f"After {SIGNIN_TRIES} wrong passwords for an email, sign-in pauses for "
+                      f"{SIGNIN_WINDOW // 60} minutes."),
+                   Li("Forgot your password? Accounts are issued by the university, so Learning Resources resets "
+                      "it: ask at the Library help desk with your university ID. Nobody will ever email you a link "
+                      "asking for your password."), cls="help-list")),
+        section("privacy", "Your privacy",
+                P("Who can see what:", cls="muted", style="margin-bottom:8px"),
+                DataTable(["Information", "Students", "Staff", "Admins"], [Tr(*[Td(x) for x in r]) for r in who]),
+                P("What we store, why, and for how long:", cls="muted", style="margin:18px 0 8px"),
+                DataTable(["What", "Why", "How long"], [Tr(*[Td(x) for x in r]) for r in stored]),
+                Ul(Li("Nothing else is stored. Passwords are handled by the sign-in service (Supabase Auth) and are "
+                      "never stored in our tables or seen by staff."),
+                   Li("You can download everything stored about you at any time: Account, then Download my data."),
+                   Li("The database can only be reached through this app: its tables are locked to the public."),
+                   cls="help-list", style="margin-top:14px")),
+        P("Questions, access needs or a problem with a booking? Ask at the Library help desk (Learning Resources). "
+          f"Last updated {HELP_UPDATED}.", cls="cal-more"),
+        subtitle="How booking works, and what happens to your information.",
+        active="", user=user,
+    )
+
+
 # ---------------- Reports (staff only) ----------------
 @rt("/reports/busiest")
 def get(session, days: str = "", which: str = "", page: str = "/reports"):
@@ -3055,47 +4640,140 @@ def get(session, days: str = "", which: str = "", page: str = "/reports"):
     return HTMLResponse(to_xml(_busiest_card(days, which, page="/" if page == "/" else "/reports")))
 
 
+REPORT_PERIODS = {7: "7 days", 30: "30 days", 90: "90 days", 0: "All time"}
+
+
+def _report_days(days):
+    d = parse_int(days, default=30)
+    return d if d in REPORT_PERIODS else 30
+
+
+def _vs(now, before, days, unit="", less_is_better=False):
+    """'▲ 12% on the previous 30 days' (or None), coloured good or bad."""
+    if not days:
+        return None, ""
+    pct = change(now, before)
+    if pct is None:
+        return f"nothing in the previous {days} days to compare", ""
+    if pct == 0:
+        return f"same as the previous {days} days", ""
+    good = (pct < 0) if less_is_better else (pct > 0)
+    return f'{"▲" if pct > 0 else "▼"} {abs(pct)}% on the previous {days} days', "up" if good else "down"
+
+
+def _period_picker(days, path="/reports"):
+    return Div(Span("Period:", cls="bq-label"),
+               *[A(label, href=f"{path}?days={d}", cls="chip", aria_current="true" if d == days else None)
+                 for d, label in REPORT_PERIODS.items()],
+               Span(cls="spacer"),
+               A("Download CSV", href=f"/reports/export?kind=period&value={days}", cls="btn btn-ghost btn-sm no-print"),
+               Button("Print", type="button", cls="btn btn-ghost btn-sm no-print", onclick="window.print()"),
+               cls="report-bar")
+
+
 @rt("/reports")
 def get(session, days: str = "", which: str = ""):
     guard = admin_only(session, "/")
     if guard:
         return guard
-    days, which = clean_period(days, which)
+    days = _report_days(days)
+    which = which if which in DAY_FILTERS else "all"
+    prev_end = date.today() - timedelta(days=days) if days else None
     got = _together(
-        kpis=kpis, buildings=by_building, types=bookings_by_type, usage=resource_usage,
+        kpis=lambda: kpis(days), before=lambda: kpis(days, end=prev_end) if days else None,
+        buildings=lambda: by_building(days), types=lambda: bookings_by_type(days),
+        usage=lambda: resource_usage(days), util=lambda: utilisation(days),
         weeks=lambda: weekly_trend(8, 4), hours=lambda: hourly_demand(days, which),
+        away=lambda: turned_away(days), requests=lambda: request_stats(days),
+        blocks=lambda: blocked_hours(days), depts=lambda: by_department(days),
     )
-    k = got["kpis"]
+    k, before, util = got["kpis"], got["before"] or {}, got["util"]
+    period = "All time" if not days else f"Last {days} days"
+    span = f'{_pretty_date(k["period_from"], "%d %b")} – {_pretty_date(k["period_to"], "%d %b %Y")}'
     today = date.today()
+
+    def vs(key, **kw):
+        return _vs(k[key], before.get(key, 0), days, **kw) if days else (None, "")
+    n_note, n_tone = vs("total_bookings")
+    h_note, h_tone = vs("booked_hours")
+    c_note, c_tone = vs("cancellation_rate", less_is_better=True)
+    s_note, s_tone = vs("no_show_rate", less_is_better=True)
     buildings = [(b["label"] or "Unspecified", b["value"],
                   f'{b["cancelled"]} cancelled ({round((b["cancelled"] / b["value"]) * 100) if b["value"] else 0}%)',
                   f'/reports/building?name={quote_plus(b["label"])}' if b["label"] else None)
                  for b in got["buildings"]]
+    away, req = got["away"], got["requests"]
     return Page(
         "Reports",
-        Card("What the data says", Insights(insights(got["types"], got["usage"], got["hours"], k)),
-             hint="Plain-language findings to guide where to invest"),
+        _period_picker(days),
+        Card("What the data says", Insights(insights(got["types"], got["usage"], got["hours"], k, util, days)),
+             hint="Most important first"),
         Card("Service-level KPIs",
              StatsRow(
-                 Stat("Total bookings", k["total_bookings"],
-                      note=f'{_pretty_date(k["period_from"], "%d %b")} – {_pretty_date(k["period_to"], "%d %b %Y")}'),
+                 Stat("Total bookings", k["total_bookings"], note=n_note or span, note_tone=n_tone),
                  Stat("Hours booked", f'{k["booked_hours"]:g}',
-                      note=f'{k["average_hours"]:g} hours per booking on average'),
+                      note=h_note or f'{k["average_hours"]:g} hours per booking on average', note_tone=h_tone),
                  Stat("Cancellation rate", k["cancellation_rate"], unit="%",
-                      note=f'{k["cancelled_bookings"]} cancelled',
+                      note=c_note or f'{k["cancelled_bookings"]} cancelled', note_tone=c_tone,
                       tone="warn" if k["cancellation_rate"] > 12 else ""),
                  Stat("No-show rate", k["no_show_rate"], unit="%",
-                      note=f'{k["no_show_bookings"]} not attended',
+                      note=s_note or f'{k["no_show_bookings"]} not attended', note_tone=s_tone,
                       tone="warn" if k["no_show_rate"] > 8 else ""),
              ),
              StatsRow(
-                 Stat("Checked in", k["checked_in"], unit="bookings", note="the person confirmed they arrived"),
-                 Stat("Left early", k["left_early"], unit="bookings", note="checked out before the booked end"),
+                 Stat("Utilisation", util["rate"], unit="%",
+                      note=f'{util["hours"]:g} of {util["open_hours"]:,} open hours booked'),
+                 Stat("Check-in rate", k["check_in_rate"], unit="%",
+                      note=f'{k["checked_in"]} of {k["started"]} bookings that have started',
+                      tone="warn" if k["started"] and k["check_in_rate"] < 50 else ""),
                  Stat("Time handed back", f'{k["hours_handed_back"]:g}', unit="hours",
-                      note="freed for others by checking out early"),
+                      note=f'{k["left_early"]} early check-out{"s" if k["left_early"] != 1 else ""}'),
                  Stat("Typical early finish", _length(round(k["hours_handed_back"] * 60 / k["left_early"]))
                       if k["left_early"] else "—", note="handed back per early check-out"),
-             ), hint="Last 30 days"),
+             ), hint=f"{period} · {span}"),
+        Card("Utilisation", Div(
+            Div(H4("By type", cls="mini-h"),
+                HBarChart([(u["label"], u["rate"], f'{u["hours"]:g} of {u["open_hours"]:,} h',
+                            f'/reports/type?name={quote_plus(u["label"])}') for u in util["by_type"]], unit="%")),
+            Div(H4("By building", cls="mini-h"),
+                HBarChart([(u["label"], u["rate"], f'{u["hours"]:g} of {u["open_hours"]:,} h',
+                            f'/reports/building?name={quote_plus(u["label"])}') for u in util["by_building"][:10]],
+                          unit="%")),
+            cls="two-col flat"), hint=f"{period}: booked hours as a share of opening hours", id="utilisation"),
+        Div(Card("Bookings per week", _week_chart(8, 4, got["weeks"]), hint="Last 8 weeks and next 4 (fixed)"),
+            _busiest_card(days, which, page="/reports", data=got["hours"]),
+            cls="two-col"),
+        Div(Card("Bookings by resource type",
+                 HBarChart([(r["label"], r["value"], "", f'/reports/type?name={quote_plus(r["label"])}')
+                            for r in got["types"]]), hint=period),
+            Card("Bookings by building", HBarChart(buildings), hint=period),
+            cls="two-col"),
+        Div(Card("Turned away",
+                 StatsRow(Stat("Joined a waitlist", away["joined"], note=f'{away["people"]} people'),
+                          Stat("Got the room", away["claimed"], note=f'{away["claim_rate"]:g}% of them')),
+                 HBarChart([(w["label"], w["value"], f'{w["claimed"]} got it') for w in away["top"]]) if away["top"]
+                 else P("Nobody was turned away in this period.", cls="muted"),
+                 hint=f"{period}: unmet demand", id="turned-away"),
+            Card("Bookings by department",
+                 HBarChart([(d["label"], d["value"], f'{d["outside"]} outside their department')
+                            for d in got["depts"]]) if got["depts"] else P("No bookings in this period.", cls="muted"),
+                 hint=period),
+            cls="two-col"),
+        Div(Card("Requests",
+                 StatsRow(Stat("Asked", req["asked"], note="needed an admin's approval"),
+                          Stat("Approved", f'{req["approval_rate"]:g}', unit="%",
+                               note=f'{req["approved"]} approved, {req["declined"]} declined'),
+                          Stat("Time to decide", f'{req["hours_to_decide"]:g}' if req["hours_to_decide"] is not None
+                               else "—", unit="hours" if req["hours_to_decide"] is not None else "",
+                               note=f'{req["expired"]} expired undecided',
+                               tone="warn" if req["expired"] else "")),
+                 hint=period),
+            Card("Rooms out of use",
+                 HBarChart([(b["label"], b["hours"], f'{b["blocks"]} block{"s" if b["blocks"] != 1 else ""}')
+                            for b in got["blocks"]], unit=" h") if got["blocks"]
+                 else P("No rooms were blocked in this period.", cls="muted"),
+                 hint=f"{period}: hours blocked, by reason"),
+            cls="two-col"),
         Card("Browse by date",
              Div(Div(_jump_form(today, "week"),
                      style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end"),
@@ -3108,24 +4786,70 @@ def get(session, days: str = "", which: str = ""):
                      cls="row-actions", style="margin-top:14px;gap:8px"),
                  ),
              hint="Open any week or month, past or future"),
-        Div(Card("Bookings per week", _week_chart(8, 4, got["weeks"]), hint="Last 8 weeks and next 4"),
-            _busiest_card(days, which, page="/reports", data=got["hours"]),
-            cls="two-col"),
-        Div(Card("Bookings by resource type",
-                 HBarChart([(r["label"], r["value"], "", f'/reports/type?name={quote_plus(r["label"])}')
-                            for r in got["types"]]), hint="All time"),
-            Card("Bookings by building", HBarChart(buildings), hint="All time"),
-            cls="two-col"),
-        subtitle="Service-level analytics for the last 30 days.",
+        subtitle=f"How the campus's rooms are used: {period.lower()}, {span}.",
         active="/reports", user=current_user(session),
     )
 
 
+@rt("/reports/period")
+def get(session, days: str = "", limit: str = ""):
+    """Every booking in the chosen period, with the same breakdown as a week."""
+    guard = admin_only(session, "/")
+    if guard:
+        return guard
+    days = _report_days(days)
+    return _breakdown_page(session, deep_dive("period", days), limit=limit,
+                           export=f"/reports/export?kind=period&value={days}",
+                           more=f"/reports/period?days={days}")
+
+
+@rt("/reports/export")
+def get(session, kind: str = "period", value: str = "30"):
+    """The bookings behind a report as a CSV file, to open in Excel."""
+    guard = admin_only(session, "/")
+    if guard:
+        return guard
+    import csv, io
+    if kind == "period":
+        d, v = deep_dive("period", _report_days(value)), f"last-{_report_days(value)}-days"
+    elif kind in ("week", "month") and parse_date(value if kind == "week" else f"{value}-01"):
+        d = deep_dive(kind, parse_date(value if kind == "week" else f"{value}-01"))
+        v = value
+    elif kind == "type" and value in type_names():
+        d, v = deep_dive("type", value), value
+    elif kind == "building" and value.strip():
+        d, v = deep_dive("building", value.strip()[:MAX_NAME]), value
+    elif kind == "hour" and parse_int(value, min_val=0, max_val=23) is not None:
+        d, v = deep_dive("hour", parse_int(value)), f"{parse_int(value):02d}00"
+    else:
+        return go("/reports", "That report could not be downloaded.", "error")
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["Date", "Start", "End", "Resource", "Building", "Room", "Type", "Booked by", "University ID",
+                "Role", "Purpose", "Outcome", "Hours"])
+    for b in d["rows"]:
+        w.writerow([b["booking_date"], b["start_time"], b["end_time"], b["resource_name"], b["building"],
+                    b["room_code"], b["resource_type"], b["user_name"], b["university_id"], b["role"],
+                    b["purpose"] or "", OUTCOMES.get(b["outcome"], b["outcome"]), f'{b["hours"]:g}'])
+    name = "".join(c if c.isalnum() or c in "-_" else "-" for c in f"bookings-{kind}-{v}").lower()
+    log_activity(current_user(session)["user_id"], "report.exported", f"{d['title']}: {len(d['rows'])} bookings")
+    return Response(out.getvalue(), media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="{name}.csv"'})
+
+
 # ---------------- Reports: the full breakdown behind one bar ----------------
-def _breakdown_page(session, d):
+OUTCOME_BADGE = {"checked_in": "confirmed", "not_checked_in": "pending", "completed": "completed",
+                 "upcoming": "confirmed", "cancelled": "cancelled", "no_show": "no_show"}
+BREAKDOWN_PAGE = 25
+
+
+def _breakdown_page(session, d, limit="", export=None, more=None):
     """Everything about one week, hour, resource type or building."""
     kind, plural = d["kind"], lambda n, word: f'{n} {word}{"" if n == 1 else "s"}'
-    back = A("← Back to reports", href="/reports", cls="back-link")
+    back = Div(A("← Back to reports", href="/reports", cls="back-link"), Span(cls="spacer"),
+               A("Download CSV", href=export, cls="btn btn-ghost btn-sm no-print") if export else None,
+               Button("Print", type="button", cls="btn btn-ghost btn-sm no-print", onclick="window.print()"),
+               cls="report-bar")
     nav = _period_nav(kind, d["first"]) if kind in ("week", "month") else None
     if not d["rows"]:
         return Page(d["title"], back, nav,
@@ -3175,57 +4899,71 @@ def _breakdown_page(session, d):
                      hint="Top 8")
     people = Card("Who booked the most", HBarChart(d["top_people"]), hint="Top 6")
     outcome = Card("How the bookings ended",
-                   HBarChart([(STATUS_LABELS[code], n, f'{round(n / d["total"] * 100)}%') for code, n in d["by_status"]]))
+                   HBarChart([(OUTCOMES[code], n, f'{round(n / d["total"] * 100)}%') for code, n in d["by_status"]]),
+                   hint="Past bookings split by whether anyone checked in")
 
     # Leave out the chart that would only repeat the thing being looked at.
-    first = [over_time, hours] if kind in ("week", "month", "type", "building") else [weekdays, over_time]
+    first = [over_time, hours] if kind in ("week", "month", "type", "building", "period") else [weekdays, over_time]
     second = {"week": [types, buildings], "month": [types, buildings], "hour": [types, buildings],
+              "period": [types, buildings],
               "type": [resources, buildings], "building": [resources, types]}[kind]
     third = [weekdays, outcome] if kind in ("type", "building") else [resources, outcome]
     if kind == "month":
         third = [resources, weekdays]
 
-    shown = d["rows"][:50]
+    size = parse_int(limit, default=BREAKDOWN_PAGE, min_val=1, max_val=1000)
+    shown = d["rows"][:size]
     table_rows = [
-        Tr(Cell(_pretty_date(b["booking_date"]), f'{b["start_time"]}–{b["end_time"]}'),
-           Cell(b["resource_name"], f'{b["building"]} {b["room_code"]}'),
-           Td(b["resource_type"]),
-           Cell(b["user_name"], b["university_id"]),
-           Td(b["purpose"] or "—"), Td(StatusBadge(b["status"])))
+        Tr(Td(Span(_pretty_date(b["booking_date"], "%a %d %b"), cls="cell-main"),
+              Span(f' {b["start_time"]}–{b["end_time"]}', cls="cell-sub"), style="white-space:nowrap"),
+           Td(Div(b["resource_name"], cls="cell-main"),
+              Div(f'{b["building"]} {b["room_code"]} · {b["resource_type"]}', cls="cell-sub")),
+           Td(Div(b["user_name"], cls="cell-main"), Div(b["university_id"], cls="cell-sub")),
+           Td(b["purpose"] or "—", cls="cell-sub"),
+           Td(Span(OUTCOMES.get(b["outcome"], b["outcome"]), cls=f'badge {OUTCOME_BADGE.get(b["outcome"], "")}')),
+           cls="row-link", tabindex="0", title="Open the details",
+           data_panel=f'/bookings/{b["booking_id"]}/panel?back=/reports')
         for b in shown
     ]
+    more_link = (A(f"Show {min(BREAKDOWN_PAGE, d['total'] - len(shown))} more", cls="rp-more no-print",
+                   href=f"{more}{'&' if '?' in more else '?'}limit={size + BREAKDOWN_PAGE}",
+                   style="display:block;width:auto;text-align:center;text-decoration:none;margin:12px 16px")
+                 if more and d["total"] > len(shown) else None)
     return Page(
         d["title"], back, nav,
         Card("At a glance", *tiles),
         Div(*first, cls="two-col"), Div(*second, cls="two-col"), Div(*third, cls="two-col"),
         Div(people, outcome, cls="two-col") if kind == "month" else people,
-        Card("Every booking", DataTable(["When", "Resource", "Type", "Booked by", "Purpose", "Status"], table_rows),
-             hint=f'Showing {len(shown)} of {d["total"]}' if d["total"] > len(shown) else plural(d["total"], "booking"),
-             flush=True),
+        Card("Every booking", DataTable(["When", "Booking", "Booked by", "Purpose", "Outcome"], table_rows),
+             more_link,
+             hint=(f'Showing {len(shown)} of {d["total"]}' if d["total"] > len(shown) else plural(d["total"], "booking"))
+             + " · click one for details", flush=True),
         subtitle=d["period"], active="/reports", user=current_user(session),
     )
 
 
 @rt("/reports/week/{start}")
-def get(session, start: str):
+def get(session, start: str, limit: str = ""):
     guard = admin_only(session, "/")
     if guard:
         return guard
     day = parse_date(start)
     if not day:
         return go("/reports", "That week could not be found.", "error")
-    return _breakdown_page(session, deep_dive("week", day))
+    return _breakdown_page(session, deep_dive("week", day), limit, export=f"/reports/export?kind=week&value={day}",
+                           more=f"/reports/week/{day}")
 
 
 @rt("/reports/month/{ym}")
-def get(session, ym: str):
+def get(session, ym: str, limit: str = ""):
     guard = admin_only(session, "/")
     if guard:
         return guard
     first = parse_date(f"{ym}-01")
     if not first:
         return go("/reports", "That month could not be found.", "error")
-    return _breakdown_page(session, deep_dive("month", first))
+    return _breakdown_page(session, deep_dive("month", first), limit, export=f"/reports/export?kind=month&value={ym}",
+                           more=f"/reports/month/{ym}")
 
 
 @rt("/reports/jump")
@@ -3243,7 +4981,7 @@ def get(session, d: str = "", view: str = "week"):
 
 
 @rt("/reports/hour/{hour}")
-def get(session, hour: str, days: str = "", which: str = ""):
+def get(session, hour: str, days: str = "", which: str = "", limit: str = ""):
     guard = admin_only(session, "/")
     if guard:
         return guard
@@ -3251,28 +4989,34 @@ def get(session, hour: str, days: str = "", which: str = ""):
     if h is None:
         return go("/reports", "That hour could not be found.", "error")
     days, which = clean_period(days, which)
-    return _breakdown_page(session, deep_dive("hour", h, days=days, which=which))
+    return _breakdown_page(session, deep_dive("hour", h, days=days, which=which), limit,
+                           export=f"/reports/export?kind=hour&value={h}",
+                           more=f"/reports/hour/{h}?days={days}&which={which}")
 
 
 @rt("/reports/type")
-def get(session, name: str = ""):
+def get(session, name: str = "", limit: str = ""):
     guard = admin_only(session, "/")
     if guard:
         return guard
     if name not in type_names():
         return go("/reports", "That resource type could not be found.", "error")
-    return _breakdown_page(session, deep_dive("type", name))
+    return _breakdown_page(session, deep_dive("type", name), limit,
+                           export=f"/reports/export?kind=type&value={quote_plus(name)}",
+                           more=f"/reports/type?name={quote_plus(name)}")
 
 
 @rt("/reports/building")
-def get(session, name: str = ""):
+def get(session, name: str = "", limit: str = ""):
     guard = admin_only(session, "/")
     if guard:
         return guard
     name = name.strip()[:MAX_NAME]
     if not name:
         return go("/reports", "That building could not be found.", "error")
-    return _breakdown_page(session, deep_dive("building", name))
+    return _breakdown_page(session, deep_dive("building", name), limit,
+                           export=f"/reports/export?kind=building&value={quote_plus(name)}",
+                           more=f"/reports/building?name={quote_plus(name)}")
 
 
 # ---------------- Entry point ----------------

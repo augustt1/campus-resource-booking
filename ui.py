@@ -5,6 +5,9 @@
 # ------------------------------------------------------------
 from fasthtml.common import *
 
+# Admins search rooms to block them, not to book them: their menu says so.
+ADMIN_LABELS = {"/book": "Find a room", "/bookings": "All bookings"}
+
 # The menu bar. A tuple (path, label, who) is a link; (label, who, [links])
 # is a drop-down. who: "all", "admin" or "member" (everyone except admins,
 # who block resources rather than book them).
@@ -12,14 +15,15 @@ NAV = [
     ("/", "Dashboard", "all"),
     ("/book", "Book a room", "all"),
     ("Bookings", "all", [
-        ("/bookings", "Upcoming and history", "all"),
-        ("/waitlist", "Waitlist", "all"),
+        ("/bookings", "My bookings", "all"),
+        ("/waitlist", "Waitlist", "member"),
         ("/resources", "Room displays", "staff"),
-        ("/blocks/new", "Block a resource", "admin"),
     ]),
     ("Manage", "admin", [
         ("/requests", "Requests", "admin"),
+        ("/blocks/new", "Block a resource", "admin"),
         ("/blocks", "Blocked times", "admin"),
+        ("/waitlist", "Waitlist", "admin"),
         ("/resources", "Rooms", "admin"),
         ("/activity", "Activity log", "admin"),
     ]),
@@ -51,6 +55,12 @@ NAV_ICONS = {
 }
 
 
+# main.py sets this: user -> {path: number} for little counts on menu items.
+NAV_BADGES = lambda user: {}
+# main.py sets this too: (user, active page) -> things to show above every page (live waitlist offers).
+PAGE_TOP = lambda user, active: []
+
+
 def _may_see(who, role):
     return (who == "all" or (who == "admin" and role == "admin") or (who == "member" and role != "admin")
             or (who == "staff" and role == "staff"))
@@ -63,6 +73,10 @@ def NavBar(user, active):
     if not user:
         return Nav()
     items = []
+    badges = NAV_BADGES(user)
+
+    def count(path):
+        return Span(str(badges[path]), cls="nav-count", aria_label=f"{badges[path]} waiting") if badges.get(path) else None
     for entry in NAV:
         if isinstance(entry[2], list):
             label, who, links = entry
@@ -70,19 +84,22 @@ def NavBar(user, active):
             if not _may_see(who, role) or not links:
                 continue
             here = any(active == path for path, _, _ in links)
+            total = sum(badges.get(path, 0) for path, _, _ in links)
             items.append(Details(
-                Summary(_icon(NAV_ICONS[label], 17), label, _icon(ICON_CHEVRON, 14),
+                Summary(_icon(NAV_ICONS[label], 17), label,
+                        Span(str(total), cls="nav-count") if total else None, _icon(ICON_CHEVRON, 14),
                         cls="nav-link active" if here else "nav-link"),
-                Div(*[A(_icon(NAV_ICONS[path], 17), text, href=path, cls="nav-item",
-                        aria_current="page" if active == path else None)
+                Div(*[A(_icon(NAV_ICONS[path], 17), ADMIN_LABELS.get(path, text) if role == "admin" else text,
+                        count(path), href=path, cls="nav-item", aria_current="page" if active == path else None)
                       for path, text, _ in links], cls="nav-menu"),
                 cls="nav-group"))
         else:
             path, label, who = entry
             if _may_see(who, role):
+                label = ADMIN_LABELS.get(path, label) if role == "admin" else label
                 items.append(A(_icon(NAV_ICONS[path], 17), label, href=path,
                                cls="nav-link active" if active == path else "nav-link"))
-    return Nav(*items)
+    return Nav(*items, id="main-nav")
 
 CSS = """
 :root{--primary:#c41e2e;--dark:#1b1b1f;--muted:#6b6b76;--border:#e4e4ea;
@@ -421,6 +438,21 @@ background:transparent;color:var(--dark);font:500 14px/1.3 inherit;font-family:i
 .auth-wrap .btn-primary{width:100%;height:46px;margin-top:18px;font-size:15px;}
 .auth-wrap .form-grid{grid-template-columns:1fr;}
 .auth-note{margin-top:14px;font-size:13px;color:var(--muted);text-align:center;}
+.auth-note a,.auth-forgot summary{text-decoration:underline;font-weight:600;color:var(--dark);cursor:pointer;}
+.auth-hero{text-align:center;margin:8px 0 22px;}
+.auth-hero h1{margin:12px 0 4px;font-size:40px;letter-spacing:-1.5px;}
+.brand-shapes.big i{width:22px!important;height:22px!important;}
+.auth-forgot{margin-top:14px;text-align:center;font-size:13px;}
+.auth-forgot p{text-align:left;margin-top:8px;}
+.pw-wrap{position:relative;width:100%;}
+.pw-wrap input{width:100%;box-sizing:border-box;padding-right:72px;}
+.pw-show{position:absolute;right:8px;top:50%;transform:translateY(-50%);height:30px;padding:0 12px;border-radius:999px;
+border:1px solid var(--border);background:#fff;font:inherit;font-size:12px;font-weight:700;cursor:pointer;}
+.rules li{list-style:none;position:relative;padding-left:20px;}
+.rules li::before{content:"○";position:absolute;left:0;color:var(--muted);}
+.rules li.ok{color:#1f7a45;}.rules li.ok::before{content:"✓";color:#1f7a45;font-weight:800;}
+.pw-match{font-size:12px;margin-top:4px;min-height:16px;}
+.pw-match.ok{color:#1f7a45;}.pw-match.bad{color:#b3261e;}
 .rules{margin:6px 0 0;padding-left:18px;font-size:13px;color:var(--muted);columns:2;}
 .detail-list{display:grid;grid-template-columns:180px 1fr;gap:0;margin:0;}
 .detail-list dt{padding:12px 0;border-bottom:1px solid var(--border);color:var(--muted);font-size:13px;font-weight:600;}
@@ -430,9 +462,7 @@ background:transparent;color:var(--dark);font:500 14px/1.3 inherit;font-family:i
 .detail-list dt{border-bottom:none;padding-bottom:0}.rules{columns:1}}
 @media(max-width:768px){.page-header h1{font-size:24px}}
 .brand-shapes,.hero-art{display:none;}
-.mode-item .moon,.mode-item .sun{display:inline-flex;color:var(--muted);}
-.mode-item .sun{display:none;}
-[data-mode=dark] .mode-item .moon{display:none;} [data-mode=dark] .mode-item .sun{display:inline-flex;}
+
 .wcal-wrap{overflow-x:auto;}
 .wcal{display:grid;grid-template-columns:56px repeat(7,minmax(110px,1fr));min-width:820px;}
 .wcal-dh{text-align:center;padding:4px 0 10px;font-size:12px;font-weight:600;color:var(--muted);
@@ -464,6 +494,8 @@ box-shadow:inset 0 0 0 1px rgba(0,0,0,.06);transition:transform .1s ease,box-sha
 .cal-toggle a{padding:7px 16px;border-radius:999px;font-size:14px;font-weight:600;color:var(--muted);}
 .cal-toggle a[aria-current=true]{background:var(--primary);color:#fff;}
 .cal-more{font-size:13px;color:var(--muted);margin-top:10px;}
+.help-list{margin:0 0 14px;padding-left:20px;line-height:1.7;}
+.help-list li+li{margin-top:4px;}
 #room-info{position:fixed;inset:0;z-index:60;}
 .ri-backdrop{position:absolute;inset:0;background:rgba(20,20,20,.35);opacity:0;transition:opacity .18s ease;}
 .ri-panel{position:absolute;top:0;right:0;bottom:0;width:min(440px,100vw);background:#fff;overflow-y:auto;
@@ -501,6 +533,9 @@ padding:2px 8px;border-radius:8px;}
 .mycal{transition:opacity .15s ease;} .mycal.loading{opacity:.55;}
 .mc-next{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 14px;border-radius:12px;background:var(--bg);
 font-size:14px;margin-bottom:14px;}
+.mc-next .spacer{flex:1;}
+.mc-next.ready{background:#d6def3;}
+.mc-next form{margin:0;}
 .mc-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;}
 .mc-bar .spacer{flex:1;}
 .mc-title{margin:0 0 0 6px;font-size:18px;letter-spacing:-.3px;}
@@ -559,10 +594,173 @@ padding:1px 6px;border-radius:6px;}
 .mc-dayview{margin-top:14px;padding-top:12px;border-top:1px solid var(--border);}
 @media(max-width:700px){.mc-cell{min-height:56px;}.mc-cell .mc-item,.mc-more{display:none;}}
 .book-card{padding:18px 20px;margin-bottom:18px;}
-.book-bar{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;align-items:end;}
-.book-bar .field:last-child{grid-column:span 2;}
-@media(max-width:600px){.book-bar .field:last-child{grid-column:auto;}}
+.book-bar{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;align-items:end;}
+.book-bar .field{margin:0;}
+.book-bar .field:has(input[type=search]),.book-bar .field.room{grid-column:span 2;}
+.book-bar.week .field:has(input[type=search]){grid-column:auto;}
+.book-bar .book-actions{grid-column:span 4;margin:0;min-height:44px;}
+.book-bar.day .book-actions,.book-bar.week .book-actions{grid-column:1/-1;}
+.book-actions .spacer{flex:1;}
+@media(max-width:900px){.book-bar{grid-template-columns:repeat(2,minmax(0,1fr));}
+.book-bar .book-actions,.book-bar .field:has(input[type=search]),.book-bar .field.room{grid-column:1/-1;}}
 .book-actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;margin-top:14px;}
+.chip-icon{margin-right:6px;}
+.hero-status{width:100%;margin-bottom:14px;}
+.hero-next{font-size:16px;}
+.hero-next.ready{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;}
+.hero-next a{color:inherit;text-decoration:underline;font-weight:700;}
+.hero-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;}
+.hero-chip{padding:5px 12px;border-radius:999px;background:rgba(255,255,255,.14);color:#fff;font-size:13px;font-weight:700;}
+.hero-chip.hot{background:#f6b800;color:#161616;}
+.mc-item.over{opacity:.5;}
+.mc-col.past{opacity:.55;}
+.mc-week.campus .mc-item{flex-wrap:wrap;row-gap:0;}
+.mc-week.campus .mc-what{white-space:normal;overflow:visible;flex-basis:100%;line-height:1.25;font-size:12px;}
+.attn{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:12px 16px;margin-bottom:18px;border-radius:18px;
+background:#fff6d6;}
+.attn-title{margin-right:6px;}
+.attn-item{padding:5px 12px;border-radius:999px;background:#fff;font-size:13px;font-weight:700;}
+.attn-item.risk{background:#fbd9d4;color:#97180f;}.attn-item.warn{background:#fdedb8;}
+@media(max-width:640px){
+  .mc-week{grid-template-columns:1fr!important;}
+  .mc-week .mc-col.past{display:none;}
+  .mc-week .mc-col{display:grid;grid-template-columns:64px minmax(0,1fr) auto;align-items:start;gap:8px;min-height:0;}
+  .mc-week .mc-free{padding-top:2px;}
+}
+.ri-head{position:sticky;top:0;z-index:2;background:#fff;margin:-22px -24px 0;padding:22px 24px 10px;}
+[data-theme=bauhaus] .ri-head{background:var(--card);}
+.ri-back{border:0;background:none;padding:0 0 10px;font:inherit;font-size:13px;font-weight:700;cursor:pointer;
+color:var(--muted);text-decoration:underline;}
+.ri-next{font-size:13px;font-weight:600;margin-left:8px;}
+.ri-status{display:flex;align-items:center;flex-wrap:wrap;gap:4px;}
+.help-toc{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:18px;}
+.help-section{scroll-margin-top:90px;}
+.help-section+.help-section,.help-section{margin-bottom:18px;}
+.offer-left{font-variant-numeric:tabular-nums;font-weight:800;}
+.offer-gone{font-weight:700;}
+.wl-odds{font-size:12px;color:var(--muted);margin-top:3px;}
+.book-bar.activity{grid-template-columns:minmax(0,1.2fr) minmax(0,2fr) minmax(0,1fr) minmax(0,1fr) auto;}
+.book-bar.activity .field:has(input[type=search]){grid-column:auto;}
+.book-bar.activity .book-actions{grid-column:auto;}
+@media(max-width:900px){.book-bar.activity{grid-template-columns:1fr 1fr;}}
+.badge.security{background:#fbd9d4;color:#97180f;}
+tr.security-row td:first-child{box-shadow:inset 3px 0 0 #e2342b;}
+.person-link{text-decoration:none;}.person-link:hover{text-decoration:underline;}
+.auto-actor{white-space:nowrap;}
+.before-after{font-size:14px;padding:8px 12px;border-radius:12px;background:rgba(255,255,255,.6);}
+.before-after .was{text-decoration:line-through;color:var(--muted);}
+.menu-toggle{display:none;align-items:center;gap:6px;height:36px;padding:0 14px;border-radius:999px;border:1px solid var(--border);
+background:#fff;font:inherit;font-size:14px;font-weight:700;cursor:pointer;}
+@media(max-width:760px){
+  [data-theme=bauhaus] .header-inner,.header-inner{border-radius:24px!important;padding:8px 10px 8px 16px!important;
+    gap:8px;flex-wrap:wrap;}
+  .menu-toggle{display:inline-flex;order:3;}
+  .profile-slot{order:2;margin-left:auto;}
+  .header-inner nav{order:5;width:100%;display:none;flex-direction:column;align-items:stretch;gap:2px;padding:4px 0 6px;}
+  .site-header.nav-open .header-inner nav{display:flex;}
+  .header-inner nav .nav-link{justify-content:flex-start;}
+  .nav-group>summary{width:100%;}
+  .nav-menu{position:static!important;box-shadow:none!important;border:0!important;margin:2px 0 4px 18px;min-width:0;}
+  .profile-name{display:none;}
+}
+.book-bar.rooms{grid-template-columns:minmax(0,2fr) repeat(4,minmax(0,1fr));}
+.book-bar.rooms .field:has(input[type=search]){grid-column:auto;}
+.book-bar.rooms .book-actions{grid-column:1/-1;}
+@media(max-width:900px){.book-bar.rooms{grid-template-columns:1fr 1fr;}}
+.switch{position:relative;width:44px;height:24px;border-radius:999px;border:0;background:#d8d2c5;cursor:pointer;padding:0;}
+.switch .knob{position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;
+transition:left .15s;box-shadow:0 1px 2px rgba(0,0,0,.25);}
+.switch.on{background:#1f9d55;}.switch.on .knob{left:23px;}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);}
+.badge.tag{font-size:10px;padding:2px 8px;margin-top:3px;}
+.warn-text{color:#b3261e;}
+.feature-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:6px 12px;margin:6px 0 10px;}
+.disp-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:10px;}
+.disp-card{display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:16px;background:var(--paper,#f3efe7);}
+.report-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:18px;}
+.two-col .stats-row{grid-template-columns:repeat(auto-fit,minmax(140px,1fr));margin-bottom:14px;}
+.report-bar .spacer{flex:1;}
+.mini-h{margin:0 0 10px;font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);}
+.two-col.flat{gap:28px;}
+.insight-link{display:inline-block;margin-top:4px;font-size:13px;font-weight:700;text-decoration:underline;}
+@media print{
+  .site-header,header,nav,footer,.no-print,.chip-row,.back-link,.rp-more,#room-info{display:none!important;}
+  .report-bar .chip:not([aria-current]){display:none!important;}
+  .report-bar .chip[aria-current]{background:none!important;color:inherit!important;border:0!important;padding:0!important;}
+  body{background:#fff!important;}
+  .card{break-inside:avoid;box-shadow:none!important;border:1px solid #ddd!important;}
+  .two-col{grid-template-columns:1fr 1fr!important;}
+  a{text-decoration:none!important;color:inherit!important;}
+}
+.block-grid{grid-template-columns:repeat(4,minmax(0,1fr));}
+@media(max-width:900px){.block-grid{grid-template-columns:repeat(2,minmax(0,1fr));}}
+.block-grid #all-day{height:44px;width:100%;}
+.rc-head{display:flex;justify-content:space-between;align-items:baseline;}
+.rc-list{max-height:420px;overflow:auto;border:1px solid var(--border);border-radius:16px;margin-top:8px;}
+.rc-row{display:grid;grid-template-columns:auto auto minmax(0,1fr) auto auto;gap:10px;align-items:center;
+padding:8px 12px;border-bottom:1px solid var(--border);cursor:pointer;}
+.rc-row:last-child{border-bottom:0;}
+.rc-row:has(input:checked){background:#fff6d6;}
+.rc-row .rp-icon{width:30px;height:30px;font-size:14px;}
+.rc-name{display:block;font-weight:700;font-size:14px;}
+.rc-meta{display:block;font-size:12px;color:var(--muted);}
+.rc-row[hidden]{display:none;}
+.nav-count{display:inline-grid;place-items:center;min-width:18px;height:18px;padding:0 5px;border-radius:999px;
+background:#e2342b;color:#fff;font-size:11px;font-weight:800;margin-left:6px;line-height:1;}
+.rq-chips{display:flex;flex-wrap:wrap;align-items:center;gap:8px;}
+.rq-chips .spacer{flex:1;}
+.rq-list{display:grid;gap:12px;}
+.rq-card{border-radius:18px;background:var(--paper,#f3efe7);padding:16px 18px;display:grid;gap:12px;}
+.rq-card.taken{opacity:.85;}
+.rq-head{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;}
+.rq-room{display:flex;align-items:center;gap:12px;}
+.rq-when{font-weight:800;font-size:15px;}
+.rq-time{text-align:right;}
+.rq-body{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr) minmax(0,1.2fr);gap:16px;align-items:start;}
+@media(max-width:900px){.rq-body{grid-template-columns:1fr;}.rq-time{text-align:left;}}
+.rq-purpose{margin:0;padding:8px 12px;border-left:3px solid #161616;background:rgba(255,255,255,.55);
+border-radius:0 10px 10px 0;font-size:14px;}
+.rq-why{display:grid;gap:6px;}
+.rq-flag{margin:0;}
+.rq-actions{align-items:flex-start;}
+.rq-decline-wrap{display:inline-block;}
+.rq-decline-wrap>summary{list-style:none;cursor:pointer;}
+.rq-decline-wrap>summary::-webkit-details-marker{display:none;}
+.rq-decline-wrap[open]>summary{background:#161616;color:#fff;}
+.rq-decline{display:grid;gap:8px;margin-top:10px;padding:12px;border-radius:14px;background:#fff;min-width:320px;}
+.rq-picks{display:grid;gap:4px;font-size:13px;}
+.rq-pick{display:flex;gap:6px;align-items:center;cursor:pointer;}
+.rq-note{height:38px;border-radius:10px;border:1px solid var(--border);padding:0 10px;font:inherit;font-size:13px;}
+tr.row-link{cursor:pointer;}
+tr.row-link:hover td{background:rgba(0,0,0,.025);}
+tr.row-link:focus-visible{outline:2px solid #161616;outline-offset:-2px;}
+tr.now-row td{background:#fff6d6;}
+.badge.now{background:#e2342b;color:#fff;margin-left:8px;vertical-align:2px;font-size:11px;}
+.cell-purpose{font-style:italic;}
+tr.month-row td{background:transparent!important;font-size:12px;font-weight:800;text-transform:uppercase;
+letter-spacing:.06em;color:var(--muted);padding-top:18px;padding-bottom:6px;}
+.bk-filters{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1fr) auto;gap:12px;align-items:end;}
+.bk-filters .field{margin:0;}
+@media(max-width:800px){.bk-filters{grid-template-columns:1fr;}}
+.day-room{display:flex;align-items:center;gap:12px;}
+.day-room .rp-icon{width:32px;height:32px;font-size:15px;}
+.dbar-wrap{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px;align-items:center;
+font-size:11px;color:var(--muted);min-width:240px;}
+.dbar{position:relative;height:14px;border-radius:999px;background:#dfe6f7;overflow:hidden;}
+.dseg{position:absolute;top:0;bottom:0;background:#cfc8ba;}
+.dseg.mine{background:#161616;}
+.dseg.blocked{background:repeating-linear-gradient(135deg,#bdb6a8 0 3px,#e4ded2 3px 6px);}
+.dnow{position:absolute;top:0;bottom:0;width:2px;background:#e2342b;}
+.dbar-text{font-size:12px;color:var(--muted);margin-top:4px;}
+.wcal-legend i.lg-free{background:#dfe6f7;}.wcal-legend i.lg-booked{background:#cfc8ba;}
+.wcal-legend i.lg-mine{background:#161616;}.wcal-legend i.lg-now{background:#e2342b;width:3px;}
+.wcal-legend i.lg-blocked{background:repeating-linear-gradient(135deg,#bdb6a8 0 3px,#e4ded2 3px 6px);}
+.wcal-legend .lg-tip{margin-left:auto;}
+.wk-room{margin-bottom:14px;}
+.slot-check{grid-column:1/-1;display:grid;gap:10px;}
+.slot-status{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600;}
+.slot-status .dot{width:10px;height:10px;border-radius:50%;background:#1f9d55;flex:none;}
+.slot-status.bad{color:#97180f;}.slot-status.bad .dot{background:#e2342b;}
 .book-actions .btn{height:40px;display:inline-flex;align-items:center;}
 .book-quick,.book-again{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:14px;}
 .book-again{margin:0 0 16px;}
@@ -617,8 +815,17 @@ text-decoration:underline;cursor:pointer;padding:0;}
 font-family:inherit;cursor:pointer;padding:4px 6px;border-radius:6px;text-decoration:underline;}
 .rp-info:hover{color:var(--dark);background:var(--bg);}
 .code-label{display:block;font-size:13px;font-weight:600;margin-bottom:6px;}
-.code-input{width:220px;height:72px;padding:0 18px;border:2px solid var(--dark);border-radius:16px;background:#fff;
-font:800 40px/1 inherit;font-family:inherit;letter-spacing:18px;text-align:center;font-variant-numeric:tabular-nums;}
+/* Four large digit boxes: one input, with the digits spaced over four drawn boxes. */
+.code-wrap .code-input{width:290px!important;height:84px!important;padding:0 0 0 18px!important;border:0!important;
+border-radius:0!important;background:transparent!important;box-shadow:none!important;outline:none;
+font-family:inherit;font-size:44px!important;font-weight:800;line-height:84px;letter-spacing:45px;
+text-align:left;font-variant-numeric:tabular-nums;caret-color:#161616;position:relative;z-index:1;}
+.code-wrap{position:relative;width:280px;}
+.code-wrap i{position:absolute;top:0;width:62px;height:84px;border:2px solid #161616;border-radius:14px;
+pointer-events:none;background:#fff;z-index:0;}
+.code-wrap i:nth-of-type(1){left:0}.code-wrap i:nth-of-type(2){left:72px}.code-wrap i:nth-of-type(3){left:144px}
+.code-wrap i:nth-of-type(4){left:216px}
+.checkin-deadline{font-size:14px;margin:0 0 14px;padding:8px 12px;border-radius:12px;background:#fdedb8;}
 .code-input:focus{outline:none;box-shadow:0 0 0 5px rgba(0,0,0,.08);}
 .checkin-split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:22px;align-items:start;}
 @media(max-width:860px){.checkin-split{grid-template-columns:1fr;}}
@@ -841,139 +1048,9 @@ T .cal-dialog{background:var(--card);border-radius:26px;}
 T .cal-dialog dt,T .cal-dialog dd{border-top-color:var(--line);}
 """.replace("T ", _T + " ").replace("T{", _T + "{")
 
-# ---------------- Dark mode ----------------
-# Works with either look. The sun/moon button in the header switches it;
-# until someone chooses, it follows the device's own light/dark setting.
-# Every surface reads the --d-* colours, which each look sets for itself.
-_D = "[data-mode=dark]"
-DARK_CSS = """
-D{--d-page:#121214;--d-card:#1c1c20;--d-raised:#26262b;--d-line:#33333a;--d-text:#ececef;--d-muted:#a3a3ad;
---dark:var(--d-text);--muted:var(--d-muted);--border:var(--d-line);--bg:var(--d-page);color-scheme:dark;}
-[data-theme=bauhaus]D{--d-page:#141312;--d-card:#1e1c1a;--d-raised:#2a2724;--d-line:#3a3632;
---d-text:#f0ece4;--d-muted:#aaa397;--paper:var(--d-page);--card:var(--d-card);--line:var(--d-line);
---red-t:#40201c;--blue-t:#1d2744;--yel-t:#3b3011;--ink:#f0ece4;--primary:#f0ece4;--muted:var(--d-muted);}
-D body{background:var(--d-page);color:var(--d-text);}
-D .site-header,D .page-header,D .site-footer{background:var(--d-page);border-color:var(--d-line);}
-D .header-inner{background:var(--d-card);}
-D .card,D .stat,D .listing,D .rp-card,D .chip,D .dp-pop,D .dp-time,D .profile-menu,D .nav-menu,D .find-card,
-D .btn-ghost,D .btn-danger,D .field input,D .field select,D .field textarea,D .dp-trigger,D .cal-dialog,
-D .code-input,D .profile>summary,D .insight,D .cal-toggle{background:var(--d-card);color:var(--d-text);border-color:var(--d-line);}
-D .field input,D .field select,D .field textarea,D .dp-trigger,D .code-input{background:var(--d-raised);}
-D .field input::placeholder,D .field textarea::placeholder,D .code-input::placeholder{color:#77777f;}
-D .code-input{border-color:var(--d-text);}
-D th{background:transparent;color:var(--d-muted);}
-D td,D th{border-color:var(--d-line);}
-D tr:hover{background:rgba(255,255,255,.02);}
-D tbody tr:nth-child(even) td{background:rgba(255,255,255,.025);}
-D .nav-link:hover,D .nav-item:hover,D .menu-item:hover,D .dp-day:hover,D .dp-nav button:hover{background:var(--d-raised);}
-D .nav-link.active{background:var(--d-text);color:var(--d-page);}
-D .nav-link,D .nav-item,D .menu-item,D .dp-day,D .dp-nav button,D .dp-title{color:var(--d-text);}
-D .nav-link{color:var(--d-muted);}
-D .chip[aria-pressed=true],D .chip[aria-current=true],D .cal-toggle a[aria-current=true]{background:var(--d-text);color:var(--d-page);border-color:var(--d-text);}
-D .badge.confirmed{background:#1d2744;color:#aebff2;}
-D .badge.cancelled,D .badge.declined,D .badge.no_show{background:#40201c;color:#f3a69c;}
-D .badge.pending{background:#3b3011;color:#f2d27c;}
-D .badge.completed,D .badge.inactive,D .badge.blocked{background:var(--d-raised);color:#cfc8bb;}
-D .alert.info{background:#1d2744;border-color:#2c3b66;color:#c5d2f7;}
-D .alert.ok{background:#1b2e23;border-color:#28513a;color:#bfe3cc;}
-D .alert.error{background:#40201c;border-color:#5e2a24;color:#f5beb6;}
-D .alert.warn{background:#3b3011;border-color:#5a4818;color:#f2dc9c;}
-D .rp-card.taken{background:var(--d-page);}
-D .rp-card.taken .rp-name,D .rp-card.taken .rp-meta{color:#6f6f78;}
-D .rp-card:has(input:checked){background:#2d2614;border-color:var(--d-text);box-shadow:inset 0 0 0 1px var(--d-text);}
-D .rp-icon,D .rp-card:has(input:checked) .rp-icon{background:var(--d-raised);}
-D .rp-state{background:#1d2744;color:#aebff2;}
-D .rp-card.taken .rp-state{background:var(--d-raised);color:var(--d-muted);}
-D .rp-rule.approval{color:#f3a69c;}
-D .rp-why{color:#cfc8bb;}
-D .slot{background:#40201c;color:#f3a69c;}
-D .slot.free{background:#1d2744;color:#aebff2;}
-D .slot.blocked{background:var(--d-raised);color:#cfc8bb;}
-D .hbar-track{background:var(--d-raised);}
-D .cols-grid i{border-top-color:var(--d-line);}
-D .col-tip{background:var(--d-text);color:var(--d-page);}
-D .col.zero .col-bar{background:var(--d-line);}
-D .insight .mark{background:var(--d-raised);color:var(--d-muted);}
-D .insight.up .mark{background:#1d2744;color:#aebff2;}
-D .insight.down .mark{background:#40201c;color:#f3a69c;}
-D .role-tag{background:var(--d-raised);color:var(--d-muted);}
-D .role-tag.admin{background:var(--d-text);color:var(--d-page);}
-D .avatar{color:#fff;}
-D .held{background:var(--d-raised);}
-D .myweek .mw-day{background:var(--d-raised);border-color:var(--d-line);}
-D .wcal-day{border-left-color:var(--d-line);background-image:linear-gradient(to bottom,var(--d-line) 1px,transparent 1px);}
-D .wcal-day.past{background-color:rgba(255,255,255,.025);}
-D .wcal-dh,D .wcal-adl,D .wcal-ad{border-color:var(--d-line);}
-D .wcal-closed{background:repeating-linear-gradient(135deg,rgba(255,255,255,.05) 0 6px,transparent 6px 12px);}
-D .wcal-ev.blocked{background:repeating-linear-gradient(135deg,#3a3632 0 6px,#2a2724 6px 12px)!important;color:#d8d1c4!important;}
-D .cal-dialog dt,D .cal-dialog dd{border-top-color:var(--d-line);}
-D .cal-dialog::backdrop{background:rgba(0,0,0,.6);}
-D .ri-panel{background:var(--d-card);color:var(--d-text);}
-D .mc-next{background:var(--d-raised);}
-D .mc-col,D .mc-cell{background:var(--d-raised);border-color:var(--d-line);}
-D .mc-col.weekend,D .mc-cell.weekend{background:#232120;}
-D .mc-item{background:var(--d-card);color:var(--d-text);border-color:var(--d-line);}
-D .mc-daylink{color:var(--d-text);}
-D .mc-cell.heat1{background:#1f2741;} D .mc-cell.heat2{background:#253160;} D .mc-cell.heat3{background:#2c3d7c;}
-D .mc-cell.heat4{background:#344a99;}
-D .mc-item.s-blocked{background:repeating-linear-gradient(135deg,#3a3632 0 6px,#2a2724 6px 12px);}
-D .bl-row,D .book-room{background:var(--d-raised);border-color:var(--d-line);}
-D .bl-row.best{background:#2d2614;box-shadow:inset 0 0 0 2px var(--d-text);}
-D .rp-input{background:var(--d-raised);color:var(--d-text);border-color:var(--d-line);}
-D .rp-views{background:var(--d-card);border-color:var(--d-line);}
-D .rp-view[aria-pressed=true]{background:var(--d-text);color:var(--d-page);}
-D .rp-more{border-color:var(--d-line);color:var(--d-text);}
-D .rp-more:hover{background:var(--d-raised);}
-D .rp-showtaken{color:var(--d-text);}
-D .ri-icon,D .ri-chip{background:var(--d-raised);border-color:var(--d-line);}
-D .ri-facts dt,D .ri-facts dd,D .ri-today li{border-top-color:var(--d-line);}
-D .ri-close:hover,D .rp-info:hover{background:var(--d-raised);color:var(--d-text);}
-D .empty h4{color:var(--d-text);}
-D .find-card.best{background:#2d2614;box-shadow:inset 0 0 0 2px var(--d-text);}
-D .dp-day.out,D .dp-day:disabled{color:#55555d;}
-D .dp-time:disabled{background:var(--d-page);border-color:var(--d-line);color:#55555d;}
-D .stat.warn{background:#3b3011;border-color:#5a4818;}
-D .page-header.hero .section-wrap{background:#000;}
-D .btn-primary{color:#161616;}
-D a.hbar-row:hover .hbar-track{background:var(--d-line);}
+# One look only (dark mode and the classic look were removed to keep a
+# single design to perfect and check).
 
-""".replace("D ", _D + " ").replace("D{", _D + "{").replace("]D{", "]" + _D + "{")
-
-# Runs in <head> before the page draws, so there is no flash of the other look.
-THEME_BOOT_JS = ("try{var d=document.documentElement;"
-                 "if(localStorage.getItem('theme')==='classic')d.dataset.theme='classic';"
-                 "var m=localStorage.getItem('mode');"
-                 "d.dataset.mode=m||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}catch(e){}")
-THEME_JS = r"""
-function toggleMode() {
-  var root = document.documentElement;
-  var next = root.dataset.mode === 'dark' ? 'light' : 'dark';
-  root.dataset.mode = next;
-  try { localStorage.setItem('mode', next); } catch (e) {}
-  document.querySelectorAll('.mode-label').forEach(function (el) {
-    el.textContent = next === 'dark' ? 'Light mode' : 'Dark mode';
-  });
-}
-function toggleTheme() {
-  var root = document.documentElement;
-  var next = root.dataset.theme === 'classic' ? 'bauhaus' : 'classic';
-  root.dataset.theme = next;
-  try { localStorage.setItem('theme', next); } catch (e) {}
-  document.querySelectorAll('.theme-label').forEach(function (el) {
-    el.textContent = next === 'classic' ? 'New look' : 'Classic look';
-  });
-}
-document.addEventListener('DOMContentLoaded', function () {
-  var dark = document.documentElement.dataset.mode === 'dark';
-  document.querySelectorAll('.mode-label').forEach(function (el) {
-    el.textContent = dark ? 'Light mode' : 'Dark mode';
-  });
-  var classic = document.documentElement.dataset.theme === 'classic';
-  document.querySelectorAll('.theme-label').forEach(function (el) {
-    el.textContent = classic ? 'New look' : 'Classic look';
-  });
-});
-"""
 
 
 # ---------------- Date and time pickers (small progressive enhancement) ----------------
@@ -1128,7 +1205,7 @@ PICKER_JS = r"""
       foot.append(tb); pop.append(foot);
     }
 
-    attach(input, CAL, function () { return pretty(sel()); }, paint, function () {
+    attach(input, CAL, function () { return input.value ? pretty(sel()) : 'Any date'; }, paint, function () {
       var c = sel();
       view = new Date(c.getFullYear(), c.getMonth(), 1);
     });
@@ -1229,6 +1306,39 @@ document.addEventListener('click', function (e) {
 # ---------------- Profile menu ----------------
 # Closes the profile drop-down when you click elsewhere or press Escape.
 MENU_JS = r"""
+// Phones: the Menu button shows and hides the links.
+document.addEventListener('click', function (e) {
+  var t = e.target.closest('.menu-toggle');
+  if (!t) return;
+  var header = t.closest('.site-header'), open = !header.classList.contains('nav-open');
+  header.classList.toggle('nav-open', open);
+  t.setAttribute('aria-expanded', String(open));
+  t.textContent = open ? '✕ Close' : '☰ Menu';
+});
+// Waitlist offers: count down to the second; at zero, say it has passed on.
+setInterval(function () {
+  document.querySelectorAll('[data-countdown]').forEach(function (el) {
+    var s = Number(el.dataset.countdown) - 1;
+    el.dataset.countdown = String(Math.max(s, 0));
+    el.textContent = Math.floor(Math.max(s, 0) / 60) + ':' + String(Math.max(s, 0) % 60).padStart(2, '0');
+    if (s <= 0) {
+      var box = el.closest('.offer');
+      if (box) {
+        var a = box.querySelector('.offer-actions'), g = box.querySelector('.offer-gone');
+        if (a) a.hidden = true;
+        if (g) g.hidden = false;
+      }
+      el.removeAttribute('data-countdown');
+    }
+  });
+}, 1000);
+// Check in: send the code as soon as the 4th digit is typed.
+document.addEventListener('input', function (e) {
+  var box = e.target;
+  if (!box.matches || !box.matches('[data-autosubmit]')) return;
+  box.value = box.value.replace(/[^0-9]/g, '').slice(0, 4);
+  if (box.value.length === 4 && !box.dataset.sent) { box.dataset.sent = '1'; box.form.submit(); }
+});
 document.addEventListener('click', function (e) {
   document.querySelectorAll('details.profile[open], details.nav-group[open]').forEach(function (d) {
     if (!d.contains(e.target)) d.removeAttribute('open');
@@ -1427,6 +1537,7 @@ def _icon(path, size=18):
 
 
 ICON_CHEVRON = '<path d="m6 9 6 6 6-6"/>'
+ICON_HELP = '<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .9-1 1.7M12 17h.01"/>'
 ICON_MOON = '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>'
 ICON_SUN = ('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4'
             'M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>')
@@ -1468,14 +1579,11 @@ def ProfileMenu(user):
                     ),
                     cls="profile-head",
                 ),
-                A(_icon(ICON_CALENDAR), "My bookings", href="/bookings", cls="menu-item"),
+                A(_icon(ICON_CALENDAR), "My bookings", href="/bookings", cls="menu-item")
+                if user["role"] != "admin" else None,
                 A(_icon(ICON_USER), "Account", href="/account", cls="menu-item"),
                 A(_icon(ICON_KEY), "Change password", href="/account/password", cls="menu-item"),
-                Button(_icon(ICON_PALETTE), Span("Classic look", cls="theme-label"), type="button",
-                       onclick="toggleTheme()", cls="menu-item"),
-                Button(Span(_icon(ICON_MOON), cls="moon"), Span(_icon(ICON_SUN), cls="sun"),
-                       Span("Dark mode", cls="mode-label"), type="button",
-                       onclick="toggleMode()", cls="menu-item mode-item"),
+                A(_icon(ICON_HELP), "Help and privacy", href="/help", cls="menu-item"),
                 Div(cls="menu-sep"),
                 Form(Button(_icon(ICON_SIGN_OUT), "Sign out", cls="menu-item danger"),
                      method="post", action="/signout"),
@@ -1705,7 +1813,9 @@ def Insights(items):
         return P("There is not enough booking data yet to draw conclusions.", cls="muted")
     marks = {"up": "▲", "down": "▼", "": "i"}
     return Div(*[Div(Span(marks.get(i["tone"], "i"), cls="mark", aria_hidden="true"),
-                     Div(B(i["title"]), P(i["detail"])), cls=f'insight {i["tone"]}')
+                     Div(B(i["title"]), P(i["detail"]),
+                         A(i["link_text"] + " →", href=i["link"], cls="insight-link") if i.get("link") else None),
+                     cls=f'insight {i["tone"]}')
                  for i in items], cls="insights")
 
 
@@ -1929,33 +2039,229 @@ def WeekCalendar(days, first_hour, last_hour, events, today=None, now_minutes=No
 
 
 INFO_JS = r"""
-// "More info" on a room: load its details into the side panel.
-document.addEventListener('click', function (e) {
-  var btn = e.target.closest('[data-info], [data-panel]');
-  var panel = document.getElementById('room-info');
-  if (!panel) return;
-  if (btn) {
-    e.preventDefault();
-    e.stopPropagation();
-    var body = panel.querySelector('.ri-body');
-    body.innerHTML = '<p class="muted" style="padding:24px">Loading…</p>';
-    panel.hidden = false;
-    requestAnimationFrame(function () { panel.classList.add('open'); });
-    var url = btn.dataset.panel || ('/resources/' + btn.dataset.info + '/info');
+// The side panel: room "Info" and booking details load into it.
+// It is a proper dialog: Tab stays inside, Escape or the browser's Back
+// closes it, and focus returns to whatever opened it.
+(function () {
+  var opener = null, history_ = [], pushed = false;
+  function panel() { return document.getElementById('room-info'); }
+  function body() { return panel().querySelector('.ri-body'); }
+  function focusables() {
+    return Array.prototype.filter.call(panel().querySelectorAll(
+      'a[href], button:not([disabled]), input, select, textarea, [tabindex]:not([tabindex="-1"])'),
+      function (el) { return el.offsetParent !== null; });
+  }
+  function load(url, keepHistory) {
+    var p = panel(), b = body();
+    b.innerHTML = '<p class="muted" style="padding:24px">Loading…</p>';
+    if (!keepHistory) history_ = [];
+    p.hidden = false;
+    requestAnimationFrame(function () { p.classList.add('open'); });
+    if (!pushed) { try { window.history.pushState({panel: 1}, ''); pushed = true; } catch (e) {} }
     fetch(url)
-      .then(function (r) { return r.text(); })
-      .then(function (html) { body.innerHTML = html; var c = body.querySelector('.ri-close'); if (c) c.focus(); })
-      .catch(function () { body.innerHTML = '<p class="muted" style="padding:24px">Could not load this room.</p>'; });
-    return;
+      .then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); })
+      .then(function (html) {
+        b.innerHTML = html;
+        var ri = b.querySelector('.ri');
+        if (ri && history_.length) {
+          var prev = history_[history_.length - 1];
+          var back = document.createElement('button');
+          back.type = 'button'; back.className = 'ri-back'; back.textContent = '← Back to ' + prev.title;
+          back.addEventListener('click', function () { history_.pop(); load(prev.url, true); });
+          ri.insertBefore(back, ri.firstChild);
+        }
+        if (ri) p.querySelector('.ri-panel').setAttribute('aria-label', ri.dataset.title || 'Details');
+        var c = b.querySelector('.ri-close'); if (c) c.focus();
+        b.dataset.url = url; b.dataset.title = ri ? (ri.dataset.title || 'previous') : 'previous';
+      })
+      .catch(function () {
+        b.innerHTML = '<div class="ri"><div class="ri-head"><div><h2>Could not load this</h2></div>' +
+          '<button type="button" class="ri-close" aria-label="Close">×</button></div>' +
+          '<p class="muted">Check your connection, then try again.</p>' +
+          '<button type="button" class="btn btn-primary ri-retry">Try again</button></div>';
+        b.querySelector('.ri-retry').addEventListener('click', function () { load(url, true); });
+        b.querySelector('.ri-close').focus();
+      });
   }
-  if (!panel.hidden && (e.target.closest('.ri-close') || e.target === panel.querySelector('.ri-backdrop'))) close();
-  function close() { panel.classList.remove('open'); setTimeout(function () { panel.hidden = true; }, 180); }
-}, true);
-document.addEventListener('keydown', function (e) {
-  var panel = document.getElementById('room-info');
-  if (e.key === 'Escape' && panel && !panel.hidden) {
-    panel.classList.remove('open'); setTimeout(function () { panel.hidden = true; }, 180);
+  function close(fromHistory) {
+    var p = panel();
+    if (!p || p.hidden) return;
+    p.classList.remove('open');
+    setTimeout(function () { p.hidden = true; }, 180);
+    history_ = [];
+    if (pushed && !fromHistory) { pushed = false; try { window.history.back(); } catch (e) {} }
+    pushed = false;
+    if (opener && document.contains(opener)) opener.focus();
   }
+  document.addEventListener('click', function (e) {
+    var p = panel();
+    if (!p) return;
+    var btn = e.target.closest('[data-info], [data-panel]');
+    // A whole table row opens the panel, but its own buttons still work.
+    if (btn && btn.tagName === 'TR' && e.target.closest('a, button, form, input, select')) btn = null;
+    if (btn) {
+      e.preventDefault(); e.stopPropagation();
+      var inside = p.contains(btn);
+      if (inside && body().dataset.url) history_.push({url: body().dataset.url, title: body().dataset.title});
+      else opener = btn;
+      load(btn.dataset.panel || ('/resources/' + btn.dataset.info + '/info'), inside);
+      return;
+    }
+    var show = e.target.closest('[data-map]');
+    if (show && p.contains(show)) {
+      var frame = show.closest('.ri-section').querySelector('.ri-mapframe');
+      frame.innerHTML = '<iframe src="' + show.dataset.map + '" title="' + show.dataset.mapTitle +
+        '" loading="lazy" referrerpolicy="no-referrer" allow="fullscreen"></iframe>';
+      frame.hidden = false; show.remove();
+      return;
+    }
+    if (!p.hidden && (e.target.closest('.ri-close') || e.target === p.querySelector('.ri-backdrop'))) close();
+  }, true);
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && e.target.matches && e.target.matches('tr[data-panel]')) { e.target.click(); return; }
+    var p = panel();
+    if (!p || p.hidden) return;
+    if (e.key === 'Escape') { close(); return; }
+    if (e.key === 'Tab') {                         // keep Tab inside the open panel
+      var f = focusables();
+      if (!f.length) return;
+      if (e.shiftKey && document.activeElement === f[0]) { e.preventDefault(); f[f.length - 1].focus(); }
+      else if (!e.shiftKey && document.activeElement === f[f.length - 1]) { e.preventDefault(); f[0].focus(); }
+    }
+  });
+  window.addEventListener('popstate', function () { if (pushed) { pushed = false; close(true); } });
+})();
+"""
+
+
+BLOCK_JS = r"""
+// Block a resource: search the room list, count what is ticked, fill in a
+// whole day, and keep each room's state right as the date and times change.
+document.addEventListener('DOMContentLoaded', function () {
+  var form = document.getElementById('block-form');
+  if (!form) return;
+  var search = document.getElementById('rc-search'), rows = form.querySelectorAll('.rc-row');
+  var count = form.querySelector('.rc-count');
+  function tally() { count.textContent = form.querySelectorAll('.rc-row input:checked').length + ' chosen'; }
+  form.addEventListener('change', function (e) { if (e.target.name === 'rid') tally(); });
+  if (search) search.addEventListener('input', function () {
+    var q = search.value.trim().toLowerCase();
+    rows.forEach(function (r) { r.hidden = q && r.dataset.search.indexOf(q) === -1; });
+  });
+  search && search.addEventListener('keydown', function (e) { if (e.key === 'Enter') e.preventDefault(); });
+  var s = form.elements['start_time'], e = form.elements['end_time'], d = form.elements['booking_date'];
+  var allDay = document.getElementById('all-day');
+  if (allDay) allDay.addEventListener('click', function () { s.value = '00:00'; e.value = '24:00'; refresh(); });
+  var rep = form.elements['repeat'], until = form.elements['until'];
+  function showUntil() { until.closest('.field').style.visibility = rep.value ? 'visible' : 'hidden'; }
+  rep.addEventListener('change', showUntil); showUntil();
+  var latest = 0;
+  function refresh() {
+    var q = new URLSearchParams({ booking_date: d.value, start_time: s.value, end_time: e.value });
+    var n = ++latest;
+    fetch('/bookings/taken?' + q.toString()).then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        if (!data || n !== latest) return;
+        form.querySelectorAll('.rc-state').forEach(function (cell) {
+          var id = cell.dataset.rid, why = data.blocked[id];
+          var booked = data.booked.indexOf(Number(id)) !== -1;
+          cell.innerHTML = why ? '<span class="badge completed"></span>'
+            : booked ? '<span class="badge pending">Booked: blocking cancels it</span>'
+            : '<span class="badge confirmed">Free</span>';
+          if (why) { cell.firstChild.textContent = 'Already blocked'; cell.firstChild.title = why; }
+        });
+      }).catch(function () {});
+  }
+  [d, s, e].forEach(function (x) { x.addEventListener('change', refresh); });
+});
+"""
+
+
+PASSWORD_JS = r"""
+// Password fields: a Show button on each, and on Change password the
+// rules tick themselves off as you type, with a 'Passwords match' line.
+document.addEventListener('DOMContentLoaded', function () {
+  document.querySelectorAll('input[type=password]').forEach(function (input) {
+    var wrap = document.createElement('div'); wrap.className = 'pw-wrap';
+    input.parentNode.insertBefore(wrap, input); wrap.appendChild(input);
+    var b = document.createElement('button'); b.type = 'button'; b.className = 'pw-show'; b.textContent = 'Show';
+    b.setAttribute('aria-label', 'Show password');
+    b.addEventListener('click', function () {
+      var hidden = input.type === 'password';
+      input.type = hidden ? 'text' : 'password';
+      b.textContent = hidden ? 'Hide' : 'Show';
+      b.setAttribute('aria-label', hidden ? 'Hide password' : 'Show password');
+      input.focus();
+    });
+    wrap.appendChild(b);
+  });
+  var rules = document.getElementById('pw-rules');
+  var next = document.getElementById('new_password'), again = document.getElementById('confirm_password');
+  var match = document.getElementById('pw-match');
+  if (!rules || !next) return;
+  var tests = {
+    'len>=12': function (p) { return p.length >= 12; }, 'len<=128': function (p) { return p.length > 0 && p.length <= 128; },
+    'upper': function (p) { return /[A-Z]/.test(p); }, 'lower': function (p) { return /[a-z]/.test(p); },
+    'digit': function (p) { return /[0-9]/.test(p); }, 'special': function (p) { return /[^A-Za-z0-9]/.test(p); }
+  };
+  function check() {
+    rules.querySelectorAll('li').forEach(function (li) {
+      li.classList.toggle('ok', tests[li.dataset.check](next.value));
+    });
+    if (!again.value) { match.textContent = ''; match.className = 'pw-match'; return; }
+    var same = again.value === next.value;
+    match.textContent = same ? 'Passwords match' : 'Passwords do not match yet';
+    match.className = 'pw-match ' + (same ? 'ok' : 'bad');
+  }
+  next.addEventListener('input', check); again.addEventListener('input', check);
+});
+"""
+
+
+CONFIRM_JS = r"""
+// The confirm step: re-check the slot whenever the date or times change,
+// and let "Book 17:30-19:30 instead" fill the times in place.
+document.addEventListener('DOMContentLoaded', function () {
+  var box = document.getElementById('slot-check');
+  if (!box) return;
+  var form = box.closest('form');
+  var f = ['booking_date', 'start_time', 'end_time'].map(function (n) { return form.elements[n]; });
+  var submit = document.getElementById('submit-booking'), purpose = form.elements['purpose'];
+  var latest = 0;
+  var editing = !!form.dataset.exclude;
+  function sync() {
+    var req = !!box.dataset.request;
+    if (submit) submit.textContent = editing ? (req ? 'Save as a request' : 'Save changes')
+                                             : (req ? 'Request booking' : 'Confirm booking');
+    if (purpose) purpose.required = req;
+  }
+  function refresh() {
+    var q = new URLSearchParams({ resource_id: form.elements['resource_id'].value,
+      booking_date: f[0].value, start_time: f[1].value, end_time: f[2].value });
+    if (form.dataset.exclude) q.set('exclude', form.dataset.exclude);   // editing: ignore the booking itself
+    var n = ++latest;
+    fetch('/bookings/check?' + q.toString())
+      .then(function (r) { return r.ok ? r.text() : null; })
+      .then(function (html) {
+        if (!html || n !== latest) return;
+        var t = document.createElement('div'); t.innerHTML = html.trim();
+        var fresh = t.firstElementChild;
+        if (!fresh) return;
+        box.replaceWith(fresh); box = fresh; sync();
+      })
+      .catch(function () {});   // offline: the server still checks on submit
+  }
+  f.forEach(function (x) { if (x) x.addEventListener('change', refresh); });
+  var room = form.elements['resource_id'];
+  if (room && room.tagName === 'SELECT') room.addEventListener('change', refresh);
+  form.addEventListener('click', function (ev) {
+    var a = ev.target.closest('[data-start]');
+    if (!a) return;
+    ev.preventDefault();
+    f[1].value = a.dataset.start; f[2].value = a.dataset.end;
+    refresh();
+  });
+  sync();
 });
 """
 
@@ -1993,6 +2299,9 @@ document.addEventListener('DOMContentLoaded', function () {
       form.submit();
     });
   });
+  // Week view: choosing a room shows its week straight away.
+  var room = form.elements['rid'];
+  if (room) room.addEventListener('change', function () { form.submit(); });
   // Press "/" anywhere (not while typing) to jump to the search box.
   document.addEventListener('keydown', function (ev) {
     var t = ev.target.tagName;
@@ -2065,7 +2374,7 @@ MYCAL_JS = r"""
 def RoomInfoPanel():
     """The side panel that "More info" opens (filled in by INFO_JS)."""
     return Div(Div(cls="ri-backdrop"), Aside(Div(cls="ri-body"), cls="ri-panel", role="dialog",
-                                             aria_label="Room information"),
+                                             aria_modal="true", aria_label="Details"),
                id="room-info", hidden=True)
 
 
@@ -2075,7 +2384,7 @@ def CalendarDialog():
 
 
 # ---------------- Page shell ----------------
-def Page(title, *content, subtitle=None, active="/", actions=None, user=None, hero=False):
+def Page(title, *content, subtitle=None, active="/", actions=None, user=None, hero=False, bare=False):
     """The page frame. `user` is the signed-in person (or None): it decides
     which navigation links show and what the top-right corner looks like."""
     return Html(
@@ -2083,13 +2392,10 @@ def Page(title, *content, subtitle=None, active="/", actions=None, user=None, he
             Meta(charset="utf-8"),
             Meta(name="viewport", content="width=device-width, initial-scale=1"),
             Title(f"{title} | Campus Booking"),
-            Script(THEME_BOOT_JS),
             Link(rel="preconnect", href="https://fonts.googleapis.com"),
             Link(rel="stylesheet", href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"),
             Style(CSS),
             Style(THEME_CSS),
-            Style(DARK_CSS),
-            Script(THEME_JS),
             Script(PICKER_JS),
             Script(MENU_JS),
             Script(RESOURCE_JS),
@@ -2097,6 +2403,9 @@ def Page(title, *content, subtitle=None, active="/", actions=None, user=None, he
             Script(CALENDAR_JS),
             Script(INFO_JS),
             Script(BOOK_JS),
+            Script(CONFIRM_JS),
+            Script(PASSWORD_JS),
+            Script(BLOCK_JS),
             Script(MYCAL_JS),
         ),
         Body(
@@ -2105,12 +2414,14 @@ def Page(title, *content, subtitle=None, active="/", actions=None, user=None, he
                     A(Span(I(), I(), I(), cls="brand-shapes", aria_hidden="true"), "Campus Booking",
                       href="/", cls="brand"),
                     NavBar(user, active),
-                    ProfileMenu(user),
+                    None if active == "/signin" else ProfileMenu(user),
+                    Button("☰ Menu", type="button", cls="menu-toggle", aria_expanded="false",
+                           aria_controls="main-nav", aria_label="Open the menu") if user else None,
                     cls="header-inner",
                 ),
                 cls="site-header",
             ),
-            Section(
+            None if bare else Section(
                 Div(
                     Div(I(), I(), I(), cls="hero-art", aria_hidden="true") if hero else None,
                     H1(title),
@@ -2120,7 +2431,8 @@ def Page(title, *content, subtitle=None, active="/", actions=None, user=None, he
                 ),
                 cls="page-header hero" if hero else "page-header",
             ),
-            Main(Div(*content, cls="section-wrap"), cls="section-padding"),
+            Main(Div(*(PAGE_TOP(user, active) if user else []), *content, cls="section-wrap"),
+                 cls="section-padding"),
             RoomInfoPanel() if user else None,
             Footer(Div(P("Campus Resource Booking — FastHTML + Supabase prototype"), cls="section-wrap"), cls="site-footer"),
         ),

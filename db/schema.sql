@@ -115,6 +115,8 @@ alter table bookings add column if not exists checked_out time;
 alter table bookings add column if not exists booked_end  time;
 alter table bookings add column if not exists booked_start time;
 alter table bookings add column if not exists attendees integer check (attendees > 0);
+-- Why an admin declined a request (shown to the person who asked).
+alter table bookings add column if not exists decision_note text;
 
 -- For a database created before blocks existed: make the no-overlap
 -- rule cover them too.
@@ -152,6 +154,8 @@ create table if not exists waitlist (
     offer_expires  timestamptz,
     constraint waitlist_end_after_start check (end_time > start_time)
 );
+-- Why an admin removed someone from a queue (shown to them).
+alter table waitlist add column if not exists note text;
 create index if not exists idx_waitlist_slot on waitlist (resource_id, booking_date, status);
 create index if not exists idx_waitlist_user on waitlist (user_id, status);
 

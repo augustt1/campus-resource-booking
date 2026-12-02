@@ -316,7 +316,7 @@ def test_deep_dive_for_a_building_counts_cancellations_but_not_requests(room, st
     assert (d["total"], d["kept"], d["cancelled"]) == (2, 1, 1)
     assert d["cancellation_rate"] == 50.0 and d["people"] == 1
     assert d["top_resources"] == [("Pytest Room", 1, 1.0)]
-    assert dict(d["by_status"]) == {"confirmed": 1, "cancelled": 1}
+    assert dict(d["by_status"]) == {"upcoming": 1, "cancelled": 1}     # tomorrow's booking is still to come
     assert len(d["by_week"]) == 8
 
 
@@ -413,12 +413,32 @@ K = {"total_bookings": 100, "no_show_rate": 12.0, "left_early": 0, "hours_handed
 def test_insights_name_the_most_and_least_booked_types():
     found = analytics.insights(TYPES, USAGE, HOURS, K)
     titles = [f["title"] for f in found]
-    assert titles[0].startswith("Study Room is the most booked type (60%")
-    assert titles[1].startswith("Specialist Equipment is the least booked type (10%")
-    assert any("1 of 2 resources were not booked" in t for t in titles)
+    # Most important first: empty rooms held by no-shows, then unused rooms, then demand.
+    assert titles[0].startswith("12% of bookings were not attended")
+    assert "1 of 2 resources were not booked" in titles[1]
+    assert titles[2].startswith("Study Room is the most booked type (60%")
+    assert any(t.startswith("Specialist Equipment is the least booked type (10%") for t in titles)
     assert any("busiest hour is 14:00–15:00" in t for t in titles)
-    assert any("12% of bookings were not attended" in t for t in titles)
-    assert [f["tone"] for f in found][:2] == ["up", "down"]
+    assert all(f["link"] for f in found if "busiest" in f["title"] or "type" in f["title"])
+
+
+def test_low_check_in_rate_comes_first():
+    found = analytics.insights(TYPES, USAGE, HOURS, {**K, "started": 20, "check_in_rate": 10.0})
+    assert found[0]["title"] == "Only 10% of bookings were checked into"
+
+
+def test_outcomes_split_past_confirmed_bookings():
+    from datetime import datetime as dt
+    now = dt(2026, 12, 2, 12, 0)
+    past = {"status": "confirmed", "booking_date": "2026-12-01", "start_time": "09:00", "end_time": "10:00"}
+    assert analytics.outcome_of(past, now) == "not_checked_in"
+    assert analytics.outcome_of({**past, "checked_in": "09:01"}, now) == "checked_in"
+    assert analytics.outcome_of({**past, "booking_date": "2026-12-03"}, now) == "upcoming"
+    assert analytics.outcome_of({**past, "status": "no_show"}, now) == "no_show"
+
+
+def test_change_against_the_previous_period():
+    assert analytics.change(12, 10) == 20 and analytics.change(5, 10) == -50 and analytics.change(3, 0) is None
 
 
 def test_insights_with_no_data_say_nothing():
@@ -652,3 +672,14 @@ def test_admin_can_mark_a_started_booking_as_a_no_show(room, student_id):
     row = db.mark_no_show(bid, now=_at("10:05"))
     assert row and row["end_time"] == "10:05" and row["resource_name"] == "Pytest Room"
     assert db.mark_no_show(bid, now=_at("10:06")) is None                  # only once
+
+
+def test_old_activity_is_deleted_on_schedule(temp_db, student_id):
+    """Sign-ins go after 90 days, everything else after a year (all inside the test's transaction)."""
+    for action, days in (("signin.ok", 100), ("signin.ok", 10), ("booking.created", 100), ("booking.created", 400)):
+        db._run("INSERT INTO activity_log (actor_id, action, details, at) VALUES (%s, %s, %s, now() - make_interval(days => %s))",
+                (student_id, action, f"pytest-retention-{days}", days))
+    db.purge_old_activity()
+    left = {(a["action"], a["details"]) for a in db.list_activity(search="pytest-retention", limit=50,
+                                                                  exclude_actions=None)}
+    assert left == {("signin.ok", "pytest-retention-10"), ("booking.created", "pytest-retention-100")}

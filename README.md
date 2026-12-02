@@ -102,6 +102,17 @@ sessions and group-work spaces). Built with Python, FastHTML and a Supabase
   box, so a whole check-in can be shown in one window in a presentation. Turn
   it off for real use, where the code is only on the screen by the room. Leaving early ends the booking there and
   frees the rest of the slot for someone else.
+- **Dashboard** — kept short, with no repeats: students and staff see their
+  calendar (with "Next:" and Check in / Check out on one line) and "Popular
+  right now" (the most-booked rooms with whether each is free now, and Book);
+  admins see Today on campus, the campus calendar and any requests waiting
+  (approve or decline right there). Charts live on Reports.
+- **Help and privacy** — how booking, approvals, check-in, no-shows and the
+  waitlist work, the rules per room type, and who can see what (readable
+  before signing in, linked from the sign-in page and the profile menu).
+- **Look** — one design ("Soft Bauhaus": cream, red, blue, yellow, and a shape
+  for every status). Dark mode and the classic look were removed to keep a
+  single design to perfect.
 - **Dashboard calendar** — a week or month calendar on the home screen,
   different for each role: students see their own bookings, requests and
   waitlist places; staff can add everything in their department's rooms (with
@@ -148,11 +159,6 @@ sessions and group-work spaces). Built with Python, FastHTML and a Supabase
 - **Activity log** (admin) — who did what and when: bookings made, changed,
   cancelled, approved or declined, check-ins, blocks, resource changes and
   sign-ins, with filters and search.
-- **Look** — a "Soft Bauhaus" theme by default (cream, red, blue, yellow, and
-  a shape for every status); "Classic look" in the profile menu switches back.
-- **Dark mode** — the sun/moon button in the header switches between light and
-  dark, in either look. Until someone chooses, it follows the device's setting;
-  the choice is remembered in that browser.
 - **Availability** — free and booked slots per resource for any date, within
   each resource's opening hours. Only staff and admins see who made a booking.
 - **Reports** (admin) — "What the data says": plain-language findings on the

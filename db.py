@@ -178,22 +178,45 @@ def get_resource(rid):
     return _run(_RESOURCE_SELECT + " WHERE r.resource_id = %s", (rid,), fetch="one")
 
 
-def create_resource(resource_name, resource_type, building, room_code, capacity, notes, is_active=True):
+def create_resource(resource_name, resource_type, building, room_code, capacity, notes, is_active=True,
+                    department_id=None, floor="", features=""):
     _run(
-        """INSERT INTO resources (resource_name, type_id, building, room_code, capacity, notes, is_active)
-           VALUES (%s, (SELECT type_id FROM resource_types WHERE name = %s), %s, %s, %s, %s, %s)""",
-        (resource_name, resource_type, building, room_code, capacity, notes, bool(is_active)),
+        """INSERT INTO resources (resource_name, type_id, building, room_code, capacity, notes, is_active,
+                                  department_id, floor, features)
+           VALUES (%s, (SELECT type_id FROM resource_types WHERE name = %s), %s, %s, %s, %s, %s, %s, %s, %s)""",
+        (resource_name, resource_type, building, room_code, capacity, notes, bool(is_active),
+         department_id, floor or "", features or ""),
     )
 
 
-def update_resource(rid, resource_name, resource_type, building, room_code, capacity, notes, is_active=True):
+def update_resource(rid, resource_name, resource_type, building, room_code, capacity, notes, is_active=True,
+                    department_id=None, floor=None, features=None):
+    """Save a room's details. floor and features left as None keep their
+    current values; department_id is always saved (None: no owner, open to all)."""
     _run(
         """UPDATE resources SET resource_name = %s,
                   type_id = (SELECT type_id FROM resource_types WHERE name = %s),
-                  building = %s, room_code = %s, capacity = %s, notes = %s, is_active = %s
+                  building = %s, room_code = %s, capacity = %s, notes = %s, is_active = %s,
+                  department_id = %s, floor = COALESCE(%s, floor), features = COALESCE(%s, features)
            WHERE resource_id = %s""",
-        (resource_name, resource_type, building, room_code, capacity, notes, bool(is_active), rid),
+        (resource_name, resource_type, building, room_code, capacity, notes, bool(is_active),
+         department_id, floor, features, rid),
     )
+
+
+def set_resource_active(rid, active):
+    _run("UPDATE resources SET is_active = %s WHERE resource_id = %s", (bool(active), rid))
+
+
+def future_bookings_for(rid, now=None):
+    """Bookings and requests for a room that have not finished yet: what
+    closing the room would leave stranded."""
+    now = now or datetime.now()
+    return _run(
+        _BOOKING_SELECT + """ WHERE b.resource_id = %s AND s.code IN ('confirmed', 'pending')
+               AND (b.booking_date > %s OR (b.booking_date = %s AND (b.end_time > %s OR b.end_time = '00:00')))
+             ORDER BY b.booking_date, b.start_time""",
+        (rid, now.date(), now.date(), now.strftime("%H:%M")), fetch="all")
 
 
 def delete_resource(rid):
@@ -219,6 +242,7 @@ _BOOKING_SELECT = """
            to_char(b.checked_out, 'HH24:MI') AS checked_out,
            to_char(b.booked_end, 'HH24:MI')  AS booked_end,
            to_char(b.booked_start, 'HH24:MI') AS booked_start, b.attendees, p.role AS user_role,
+           b.decision_note, b.created_at,
            r.resource_name, r.building, r.room_code, t.name AS resource_type, t.icon,
            p.first_name || ' ' || p.last_name AS user_name, p.university_id,
            rd.name AS resource_department, ud.name AS user_department
@@ -232,10 +256,13 @@ _BOOKING_SELECT = """
 """
 
 
-def list_bookings(upcoming=None, user_id=None, limit=None):
+def list_bookings(upcoming=None, user_id=None, limit=None, search="", status="", on_date=None,
+                  skip_blocked=False, offset=0):
     """upcoming=True: confirmed bookings and requests awaiting approval,
-    from today on. upcoming=False: everything else (history).
-    user_id narrows it to one person."""
+    from today on, soonest first. upcoming=False: everything else (history),
+    newest first. user_id narrows it to one person; search matches the
+    room, its code, or the person's name or university ID; status is one
+    status code; on_date one day; skip_blocked leaves out admin blocks."""
     q = _BOOKING_SELECT + " WHERE TRUE"
     p = []
     if upcoming is True:
@@ -247,10 +274,24 @@ def list_bookings(upcoming=None, user_id=None, limit=None):
     if user_id:
         q += " AND b.user_id = %s"
         p.append(user_id)
-    q += " ORDER BY b.booking_date " + ("ASC" if upcoming else "DESC") + ", b.start_time ASC"
+    if search:
+        q += """ AND (r.resource_name ILIKE %s OR r.room_code ILIKE %s
+                      OR (p.first_name || ' ' || p.last_name) ILIKE %s OR p.university_id ILIKE %s)"""
+        like = f"%{search}%"
+        p += [like] * 4
+    if status:
+        q += " AND s.code = %s"
+        p.append(status)
+    if on_date:
+        q += " AND b.booking_date = %s"
+        p.append(on_date)
+    if skip_blocked:
+        q += " AND s.code <> 'blocked'"
+    order = "ASC" if upcoming else "DESC"
+    q += f" ORDER BY b.booking_date {order}, b.start_time {order}"
     if limit is not None:
-        q += " LIMIT %s"
-        p.append(limit)
+        q += " LIMIT %s OFFSET %s"
+        p += [limit, offset]
     return _run(q, p, fetch="all")
 
 
@@ -384,10 +425,10 @@ def count_pending(user_id):
 
 
 def list_pending():
-    """Every request waiting for approval, oldest first, so staff deal with them in turn."""
+    """Every request waiting for approval, the slot starting soonest first."""
     return _run(
         _BOOKING_SELECT + """ WHERE s.code = 'pending' AND b.booking_date >= %s
-             ORDER BY b.created_at""",
+             ORDER BY b.booking_date, b.start_time, b.created_at""",
         (date.today(),), fetch="all",
     )
 
@@ -442,13 +483,36 @@ def check_out(bid, clock, new_end=None):
         (clock, bid)) == 1
 
 
-def list_blocks():
-    """Every block from today on, soonest first."""
+def list_blocks(since=None):
+    """Every block from `since` (default today) on, soonest first."""
     return _run(
         _BOOKING_SELECT + """ WHERE s.code = 'blocked' AND b.booking_date >= %s
              ORDER BY b.booking_date, b.start_time""",
-        (date.today(),), fetch="all",
+        (since or date.today(),), fetch="all",
     )
+
+
+def bookings_in_the_way(resource_id, booking_date, start_time, end_time, exclude_id=None):
+    """Bookings, requests and blocks that overlap a slot on one resource:
+    what a new block would have to cancel (or, for a block, cannot override)."""
+    return _run(
+        _BOOKING_SELECT + """ WHERE b.resource_id = %s AND b.booking_date = %s
+               AND s.code IN ('confirmed', 'pending', 'blocked')
+               AND NOT (b.end_time <= %s OR b.start_time >= %s)
+               AND (%s::bigint IS NULL OR b.booking_id <> %s::bigint)
+             ORDER BY b.start_time""",
+        (resource_id, booking_date, start_time, end_time, exclude_id, exclude_id), fetch="all")
+
+
+def update_block(bid, booking_date, start_time, end_time, purpose):
+    """Move or re-word a block. False if the new time overlaps something."""
+    try:
+        return _run(
+            """UPDATE bookings SET booking_date = %s, start_time = %s, end_time = %s, purpose = %s
+               WHERE booking_id = %s AND status_id = 7""",
+            (booking_date, start_time, end_time, purpose, bid)) == 1
+    except errors.ExclusionViolation:
+        return False
 
 
 def update_booking(bid, resource_id, booking_date, start_time, end_time, purpose, status="confirmed",
@@ -484,6 +548,7 @@ _WAIT_SELECT = """
            w.purpose, w.status, w.created_at,
            to_char(w.offer_expires AT TIME ZONE 'Europe/London', 'HH24:MI') AS offer_until,
            GREATEST(0, CEIL(EXTRACT(EPOCH FROM (w.offer_expires - now())) / 60))::int AS minutes_left,
+           GREATEST(0, EXTRACT(EPOCH FROM (w.offer_expires - now())))::int AS seconds_left, w.note,
            r.resource_name, r.building, r.room_code, t.name AS resource_type,
            p.first_name || ' ' || p.last_name AS user_name,
            (SELECT COUNT(*) FROM waitlist o
@@ -549,9 +614,24 @@ def make_offer(wait_id, minutes):
                    WHERE wait_id = %s AND status = 'waiting'""", (minutes, wait_id)) == 1
 
 
-def set_wait_status(wait_id, status, only_if=("waiting", "offered")):
+def set_wait_status(wait_id, status, only_if=("waiting", "offered"), note=None):
+    if note is not None:
+        return _run("UPDATE waitlist SET status = %s, note = %s WHERE wait_id = %s AND status = ANY(%s)",
+                    (status, note, wait_id, list(only_if))) == 1
     return _run("UPDATE waitlist SET status = %s WHERE wait_id = %s AND status = ANY(%s)",
                 (status, wait_id, list(only_if))) == 1
+
+
+def waitlist_odds(resource_ids, days=30):
+    """{resource_id: (places, claimed)} over the last `days` days: how often
+    waiting for each room has paid off."""
+    if not resource_ids:
+        return {}
+    rows = _run("""SELECT resource_id, COUNT(*) AS places, COUNT(*) FILTER (WHERE status = 'claimed') AS claimed
+                   FROM waitlist WHERE resource_id = ANY(%s) AND created_at >= now() - make_interval(days => %s)
+                     AND status IN ('claimed', 'expired', 'left')
+                   GROUP BY resource_id""", (list(resource_ids), days), fetch="all")
+    return {r["resource_id"]: (r["places"], r["claimed"]) for r in rows}
 
 
 def expire_offers():
@@ -612,10 +692,19 @@ def log_activity(actor_id, action, details="", booking_id=None, resource_id=None
         logger.warning("Could not write to the activity log (%s).", action)
 
 
-def list_activity(kind="", search="", limit=200):
-    """Most recent first. kind: one of ACTIVITY_KINDS; search: part of a name or detail."""
+SECURITY_ACTIONS = ("signin.failed", "signin.paused", "booking.checkin_failed", "booking.checkin_paused")
+EXPORT_ACTIONS = ("report.exported", "account.exported")
+KEEP_SIGNINS_DAYS = 90      # sign-in records are kept this long ...
+KEEP_ACTIVITY_DAYS = 365    # ... and everything else this long
+
+
+def list_activity(kind="", search="", limit=200, offset=0, actions=None, exclude_actions=None, actor_id=None,
+                  frm=None, to=None):
+    """Most recent first. kind: one of ACTIVITY_KINDS (the part before the dot);
+    actions / exclude_actions: exact action names to keep or leave out;
+    actor_id: one person; frm / to: dates (UK time); search: part of a name or detail."""
     q = """SELECT a.log_id, to_char(a.at AT TIME ZONE 'Europe/London', 'YYYY-MM-DD HH24:MI') AS at,
-                  a.action, a.details, a.booking_id,
+                  a.action, a.details, a.booking_id, a.actor_id::text AS actor_id,
                   COALESCE(p.first_name || ' ' || p.last_name, 'System') AS actor,
                   COALESCE(p.role, 'automatic') AS actor_role
            FROM activity_log a LEFT JOIN profiles p ON p.user_id = a.actor_id WHERE TRUE"""
@@ -623,12 +712,48 @@ def list_activity(kind="", search="", limit=200):
     if kind in ACTIVITY_KINDS:
         q += " AND split_part(a.action, '.', 1) = %s"
         params.append(kind)
+    if actions:
+        q += " AND a.action = ANY(%s)"
+        params.append(list(actions))
+    if exclude_actions:
+        q += " AND NOT (a.action = ANY(%s))"
+        params.append(list(exclude_actions))
+    if actor_id:
+        q += " AND a.actor_id::text = %s"
+        params.append(actor_id)
+    if frm:
+        q += " AND (a.at AT TIME ZONE 'Europe/London')::date >= %s"
+        params.append(frm)
+    if to:
+        q += " AND (a.at AT TIME ZONE 'Europe/London')::date <= %s"
+        params.append(to)
     if search:
         q += " AND (a.details ILIKE %s OR (p.first_name || ' ' || p.last_name) ILIKE %s)"
         params += [f"%{search}%", f"%{search}%"]
-    q += " ORDER BY a.at DESC, a.log_id DESC LIMIT %s"
-    params.append(limit)
+    q += " ORDER BY a.at DESC, a.log_id DESC LIMIT %s OFFSET %s"
+    params += [limit, offset]
     return _run(q, params, fetch="all")
+
+
+def activity_today():
+    """Today's headline numbers for the Activity log."""
+    return _run(
+        """SELECT COUNT(*) FILTER (WHERE action = 'booking.created') AS made,
+                  COUNT(*) FILTER (WHERE action = 'booking.cancelled') AS cancelled,
+                  COUNT(*) FILTER (WHERE action IN ('request.approved', 'request.declined')) AS decisions,
+                  COUNT(*) FILTER (WHERE action = ANY(%s)) AS security
+           FROM activity_log WHERE (at AT TIME ZONE 'Europe/London')::date = (now() AT TIME ZONE 'Europe/London')::date""",
+        (list(SECURITY_ACTIONS),), fetch="one")
+
+
+def purge_old_activity():
+    """Delete what is past its keeping time: sign-ins after 90 days, the rest
+    after a year. Returns how many rows went."""
+    return _run(
+        """DELETE FROM activity_log
+           WHERE (split_part(action, '.', 1) = 'signin' AND at < now() - make_interval(days => %s))
+              OR at < now() - make_interval(days => %s)""",
+        (KEEP_SIGNINS_DAYS, KEEP_ACTIVITY_DAYS))
 
 
 # ---------------- no-shows ----------------
@@ -689,13 +814,60 @@ def mark_no_show(bid, now=None):
     return row
 
 
-def set_booking_status(bid, status):
+def set_booking_status(bid, status, note=None):
+    """Change a booking's status. note: why a request was declined (kept
+    with the booking, so the person who asked can read it)."""
     if status not in STATUSES:
         raise ValueError(f"Invalid booking status: {status!r}")
+    if note is not None:
+        _run("""UPDATE bookings SET status_id = (SELECT status_id FROM booking_statuses WHERE code = %s),
+                    decision_note = %s WHERE booking_id = %s""", (status, note, bid))
+        return
     _run(
         "UPDATE bookings SET status_id = (SELECT status_id FROM booking_statuses WHERE code = %s) WHERE booking_id = %s",
         (status, bid),
     )
+
+
+EXPIRED_NOTE = "Not decided in time"
+
+
+def expire_requests(now=None):
+    """Close requests whose slot has already started without a decision:
+    they are declined with a note, instead of waiting forever. Returns them."""
+    now = now or datetime.now()
+    return _run(
+        """UPDATE bookings b SET status_id = 6, decision_note = %s
+           FROM resources r, profiles p
+           WHERE r.resource_id = b.resource_id AND p.user_id = b.user_id
+             AND b.status_id = 5 AND (b.booking_date < %s OR (b.booking_date = %s AND b.start_time <= %s))
+           RETURNING b.booking_id, b.resource_id, b.user_id::text AS user_id, r.resource_name,
+                     b.booking_date::text AS booking_date, to_char(b.start_time, 'HH24:MI') AS start_time,
+                     p.first_name || ' ' || p.last_name AS user_name""",
+        (EXPIRED_NOTE, now.date(), now.date(), now.strftime("%H:%M")), fetch="all")
+
+
+def booking_records(user_ids):
+    """How reliable each person has been: their bookings, no-shows and
+    cancellations so far, in one query. {user_id: {...}}."""
+    if not user_ids:
+        return {}
+    rows = _run(
+        """SELECT b.user_id::text AS user_id,
+                  COUNT(*) FILTER (WHERE s.code IN ('confirmed', 'completed', 'no_show')) AS bookings,
+                  COUNT(*) FILTER (WHERE s.code = 'no_show') AS no_shows,
+                  COUNT(*) FILTER (WHERE s.code = 'cancelled') AS cancelled
+           FROM bookings b JOIN booking_statuses s ON s.status_id = b.status_id
+           WHERE b.user_id::text = ANY(%s) AND b.booking_date <= %s
+           GROUP BY b.user_id""",
+        (list(user_ids), date.today()), fetch="all")
+    return {r["user_id"]: r for r in rows}
+
+
+def count_all_pending():
+    """Requests waiting for an admin, for the menu badge."""
+    return _run("SELECT COUNT(*) AS n FROM bookings WHERE status_id = 5 AND booking_date >= %s",
+                (date.today(),), fetch="one")["n"]
 
 
 def slots_on(d):
@@ -707,7 +879,7 @@ def slots_on(d):
                   to_char(b.start_time, 'HH24:MI') AS start_time,
                   to_char(b.end_time, 'HH24:MI') AS end_time,
                   p.first_name || ' ' || p.last_name AS user_name,
-                  b.status_id = 7 AS blocked, b.purpose
+                  b.status_id = 7 AS blocked, b.purpose, b.user_id
            FROM bookings b JOIN profiles p ON p.user_id = b.user_id
            WHERE b.booking_date = %s AND b.status_id IN (1, 7)
            ORDER BY b.start_time""",
@@ -723,9 +895,23 @@ def slots_for(resource_id, d):
     return _run(
         """SELECT to_char(b.start_time, 'HH24:MI') AS start_time,
                   to_char(b.end_time, 'HH24:MI') AS end_time,
-                  p.first_name || ' ' || p.last_name AS user_name
+                  p.first_name || ' ' || p.last_name AS user_name,
+                  b.status_id = 7 AS blocked, b.purpose
            FROM bookings b JOIN profiles p ON p.user_id = b.user_id
            WHERE b.resource_id = %s AND b.booking_date = %s AND b.status_id IN (1, 7)
            ORDER BY b.start_time""",
         (resource_id, d), fetch="all",
     )
+
+
+def bookings_in_the_way_many(resource_ids, first, last, start_time, end_time):
+    """Everything overlapping start-end on any of these resources, on any day
+    from first to last: one query for a block over several rooms and days."""
+    if not resource_ids:
+        return []
+    return _run(
+        _BOOKING_SELECT + """ WHERE b.resource_id = ANY(%s) AND b.booking_date BETWEEN %s AND %s
+               AND s.code IN ('confirmed', 'pending', 'blocked')
+               AND NOT (b.end_time <= %s OR b.start_time >= %s)
+             ORDER BY b.booking_date, b.start_time""",
+        (list(resource_ids), first, last, start_time, end_time), fetch="all")
