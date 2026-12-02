@@ -975,7 +975,7 @@ def test_requests_page_explains_why_each_needs_approval(client, sign_in_as, monk
     monkeypatch.setattr(main, "has_clash", lambda *a, **kw: False)
     monkeypatch.setattr(main, "list_activity", lambda **kw: [])
     page = client.get("/requests").text
-    assert "Outside own department" in page and "Computer Science → Media and Communication" in page
+    assert "Room belongs to another department" in page and "Computer Science → Media and Communication" in page
     assert "back=%2Frequests" in page                                 # decisions come back here
     assert "Camera Kit 1" not in client.get("/requests?reason=second").text
 
@@ -1587,7 +1587,7 @@ def test_admin_dashboard_is_tiles_calendar_and_requests(client, sign_in_as, dash
     monkeypatch.setattr(main, "list_pending", lambda: [req])
     monkeypatch.setattr(main, "my_overlaps", lambda *a: [])
     page = client.get("/").text
-    assert "Waiting for your decision · 1" in page and "Outside own department" in page and "back=/" in page
+    assert "Waiting for your decision · 1" in page and "Room belongs to another department" in page and "back=/" in page
 
 
 def test_check_in_sits_on_the_next_booking_line(client, sign_in_as, dash, monkeypatch):
@@ -2271,3 +2271,34 @@ def test_today_starts_at_what_is_on_now():
     assert main._cal_shown(list(range(12)), blocked, today, now=now) == set(range(4, 12))   # a block is not "now"
     other = main._cal_shown(list(range(12)), _busy_day(12), today, now=now)
     assert other == set(range(8))                                                   # other days: the first 8
+
+
+# ---- Calendar filters live behind one Filters button ----
+
+def test_admin_calendar_has_a_filters_button(client, sign_in_as, dash, monkeypatch):
+    sign_in_as(ADMIN)
+    monkeypatch.setattr(main, "list_resources", lambda **kw: [{"building": "Library"}, {"building": "Oculus"}])
+    card = client.get("/calendar/mine?view=week").text
+    assert 'class="cal-filters"' in card and "Filters" in card and 'class="cf-count"' not in card
+    assert card.count('class="cf-row"') == 3 and "Blocks (out of use)" in card and 'class="rp-input cf-building"' in card
+    assert 'class="cf-summary"' not in card and "chip-row mc-extras" not in card
+
+
+def test_active_filters_show_a_count_and_say_what_is_shown(client, sign_in_as, dash, monkeypatch):
+    sign_in_as(ADMIN)
+    monkeypatch.setattr(main, "list_resources", lambda **kw: [{"building": "Library"}])
+    card = client.get("/calendar/mine?view=week&layers=bookings,requests&building=Library").text
+    assert '<span class="cf-count">2</span>' in card
+    assert "Showing bookings and requests · Library only" in card and 'class="cf-reset"' in card
+
+
+def test_staff_filter_is_their_department(client, sign_in_as, dash):
+    sign_in_as(STAFF)
+    card = client.get("/calendar/mine?view=week&dept=1").text
+    assert "My department&#x27;s rooms" in card or "My department's rooms" in card
+    assert '<span class="cf-count">1</span>' in card and "cf-building" not in card
+
+
+def test_students_have_no_filters_button(client, sign_in_as, dash):
+    sign_in_as(STUDENT)
+    assert 'class="cal-filters"' not in client.get("/calendar/mine?view=week").text

@@ -758,8 +758,8 @@ def _requests_card(pending):
     rows = []
     for b in pending[:5]:
         others, other_dept = _request_reasons(b)
-        why = ("Outside own department" if other_dept else "") + (" · " if other_dept and others else "") + \
-              ("Already holds another room then" if others else "")
+        why = ("Room belongs to another department" if other_dept else "") + (" · " if other_dept and others else "") + \
+              ("Already has another room booked at this time" if others else "")
         rows.append(Tr(Cell(b["resource_name"], f'{_pretty_date(b["booking_date"], "%a %d %b")} '
                                                 f'{b["start_time"]}–{b["end_time"]}'),
                        Cell(b["user_name"], b["purpose"] or "No reason given"),
@@ -872,6 +872,59 @@ def _cal_link(label, st, cls="btn btn-ghost btn-sm", nav=None, current=None, pre
     return A(label, href=f"/?cal=1&{q}", data_fragment=f"/calendar/mine?{q}", cls=cls, data_nav=nav,
              aria_current="true" if current else None,
              aria_pressed=None if pressed is None else ("true" if pressed else "false"))
+
+
+_CHECK = NotStr('<svg viewBox="0 0 12 12" width="10" height="10" fill="none" aria-hidden="true">'
+               '<path d="M2.5 6.2l2.2 2.3 4.8-5" stroke="currentColor" stroke-width="2" stroke-linecap="round" '
+               'stroke-linejoin="round"/></svg>')
+_SLIDERS = NotStr('<svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true" class="cf-icon">'
+                  '<path d="M2 4h7M13 4h1M2 12h2M8 12h6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>'
+                  '<circle cx="11" cy="4" r="2" stroke="currentColor" stroke-width="1.6"/>'
+                  '<circle cx="6" cy="12" r="2" stroke="currentColor" stroke-width="1.6"/></svg>')
+CAL_FILTER_ROWS = (("bookings", "Bookings"), ("requests", "Requests"), ("blocks", "Blocks (out of use)"))
+
+
+def _cal_filters(st, staff, admin, buildings=()):
+    """The calendar's Filters button: a small panel of tick boxes (and, for
+    admins, the building). Returns the button and, when a filter is on, a
+    line saying what is shown (admins only)."""
+    def row(label, on, swatch=None, **changes):
+        return _cal_link(Span(Span(_CHECK if on else "", cls="cf-box" + (" on" if on else "")),
+                              Span(cls=f"cf-sw {swatch}") if swatch else None, Span(label), cls="cf-label"),
+                         st, cls="cf-row", pressed=on, **changes)
+    rows, count, said = [], 0, []
+    if admin:
+        for key, label in CAL_FILTER_ROWS:
+            on = key in st["layers"]
+            rest = [x for x in st["layers"] if x != key] if on else st["layers"] + [key]
+            rows.append(row(label, on, swatch=key, layers=rest or [key]))
+        base = _cal_query({**st, "building": ""})
+        building = Div(Div("Building", cls="cf-sec"),
+                       Select(Option("All buildings", value=""),
+                              *[Option(b, value=b, selected=b == st["building"]) for b in buildings],
+                              cls="rp-input cf-building", aria_label="Building",
+                              data_fragment_base=f"/calendar/mine?{base}"))
+        if set(st["layers"]) != set(CAL_LAYERS):
+            count += 1
+            names = [label.split(" (")[0].lower() for key, label in CAL_FILTER_ROWS if key in st["layers"]]
+            said.append("Showing " + (" and ".join(names) if len(names) < 3 else ", ".join(names)))
+        if st["building"]:
+            count += 1
+            said.append(f'{st["building"]} only')
+    else:
+        rows.append(row("My department's rooms", st["dept"], dept=not st["dept"]))
+        building = None
+        count += 1 if st["dept"] else 0
+    reset = _cal_link("Reset", st, cls="cf-reset", layers=list(CAL_LAYERS), building="", dept=False)
+    button = Details(
+        Summary(_SLIDERS, "Filters", Span(str(count), cls="cf-count") if count else None,
+                cls="cf-button" + (" active" if count else ""), aria_label=f"Filters{f', {count} on' if count else ''}"),
+        Div(Div("Show", cls="cf-sec"), Div(*rows, cls="cf-rows"), building,
+            Div(reset, Button("Done", type="button", cls="cf-done"), cls="cf-foot"), cls="cf-panel"),
+        cls="cal-filters")
+    line = Div(" · ".join(said) + " · ", _cal_link("Reset", st, cls="cf-reset", layers=list(CAL_LAYERS), building=""),
+               cls="cf-summary") if said else None
+    return button, line
 
 
 def _cal_range(st):
@@ -1048,12 +1101,18 @@ def _my_calendar(session, st):
         return A("+", href=f"/book?view=list&d={d.isoformat()}", cls="mc-add", title="Book a room on this day",
                  aria_label=f'Book a room on {d.strftime("%A %d %B")}')
 
+    # Staff and admins filter the calendar from one Filters button.
+    filters, filter_line = (None, None)
+    if staff:
+        buildings = sorted({r["building"] for r in list_resources(active_only=True) if r["building"]}) if admin else ()
+        filters, filter_line = _cal_filters(st, staff, admin, buildings)
     controls = Div(
         _cal_link("‹", st, nav="prev", **{"from": prev, "day": None}),
         _cal_link("Today", st, **{"from": today, "day": None}),
         _cal_link("›", st, nav="next", **{"from": nxt, "day": None}),
         H3(title, cls="mc-title"),
         Span(cls="spacer"),
+        filters,
         # Switching between week and month keeps today in view when it is showing
         # (a week starting Mon 30 Nov should open December, not November).
         Div(*[_cal_link(label, st, cls="", view=v, current=v == st["view"],
@@ -1062,21 +1121,6 @@ def _my_calendar(session, st):
               for v, label in (("week", "Week"), ("month", "Month"))],
             cls="cal-toggle mc-views", role="group", aria_label="Week or month"),
         cls="mc-bar")
-    extras = []
-    if staff and not admin:
-        extras.append(_cal_link("✓ My department's rooms" if st["dept"] else "My department's rooms", st,
-                                cls="chip", dept=not st["dept"]))
-    if admin:
-        for key, label in CAL_LAYERS.items():
-            on = key in st["layers"]
-            rest = [x for x in st["layers"] if x != key] if on else st["layers"] + [key]
-            extras.append(_cal_link(label, st, cls="chip", pressed=on, layers=rest or [key]))
-        buildings = sorted({r["building"] for r in list_resources(active_only=True) if r["building"]})
-        base = _cal_query({**st, "building": ""})
-        extras.append(Select(Option("All buildings", value=""), *[Option(b, value=b, selected=b == st["building"])
-                                                                   for b in buildings],
-                             cls="rp-input mc-building", aria_label="Building",
-                             data_fragment_base=f"/calendar/mine?{base}"))
 
     capped_week = False
     if st["view"] == "week":
@@ -1171,7 +1215,7 @@ def _my_calendar(session, st):
     return Div(
         Div(H3(heading), Span(hint, cls="card-hint"), cls="card-head"),
         Div(controls,
-            Div(*extras, cls="chip-row mc-extras") if extras else None,
+            filter_line,
             body, day_panel, legend, cls="card-body"),
         cls="card mycal", id="mycal", data_view=st["view"], data_dept="1" if st["dept"] else "",
         data_layers=",".join(st["layers"]),
@@ -2216,7 +2260,7 @@ def post(session, resource_id: str = "", booking_date: str = "", start_time: str
             "start_time": start_time, "end_time": end_time}
     log_activity(user["user_id"], "request.created" if request else "booking.created",
                  _what(made) + (" · second resource at the same time" if held else
-                                f' · outside own department ({resource["department"]})' if other_dept else ""),
+                                f' · room belongs to another department ({resource["department"]})' if other_dept else ""),
                  resource_id=rid)
     if held:
         return go("/bookings", "Request sent. Because you already have " + _describe(held[0]) +
@@ -3180,7 +3224,7 @@ def post(wid: int, session, note: str = ""):
 # ---------------- Requests (admins) ----------------
 # Every booking that needs an admin's decision, with why: a second
 # resource at the same time, or a resource owned by another department.
-REQUEST_REASONS = {"": "All", "second": "Second resource", "department": "Outside department",
+REQUEST_REASONS = {"": "All", "second": "Second resource", "department": "Another department's room",
                    "clash": "Clashing", "old": "Waiting 2+ days"}
 
 
@@ -3287,11 +3331,11 @@ def get(session, reason: str = "", msg: str = "", kind: str = "info"):
 
     def card(r):
         b = r["b"]
-        why = [Div(Div("Already holds then", cls="cell-sub"), Div(o["resource_name"], cls="cell-main"),
+        why = [Div(Div("Already booked at this time", cls="cell-sub"), Div(o["resource_name"], cls="cell-main"),
                    Div(f'{o["start_time"]}–{o["end_time"]}' + (" · awaiting approval" if o["status"] == "pending" else ""),
                        cls="cell-sub"), cls="held") for o in r["others"]]
         if r["dept"]:
-            why.append(Div(Div("Outside own department", cls="cell-main"),
+            why.append(Div(Div("Room belongs to another department", cls="cell-main"),
                            Div(f'{b["user_department"] or "No department"} → {b["resource_department"]}',
                                cls="cell-sub"), cls="held"))
         rec = r["record"]

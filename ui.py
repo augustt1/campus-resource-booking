@@ -654,6 +654,37 @@ box-shadow:inset 0 0 0 1px #8a8478;}
 .mc-week.campus .mc-item{flex-wrap:wrap;row-gap:0;}
 .mc-week.campus .mc-what{white-space:normal;overflow:visible;flex-basis:100%;line-height:1.25;font-size:12px;}
 .btn-plus{display:inline-block;vertical-align:middle;margin:0 7px 0 0;position:relative;top:-2px;}
+/* Calendar Filters button and its panel (staff and admins). */
+.cal-filters{position:relative;}
+.cal-filters>summary{list-style:none;}
+.cal-filters>summary::-webkit-details-marker{display:none;}
+.cf-button{display:inline-flex;align-items:center;gap:7px;padding:8px 14px;border-radius:999px;cursor:pointer;
+background:var(--card,#fff);box-shadow:inset 0 0 0 1px var(--line,var(--border));font-weight:700;font-size:14px;
+color:var(--dark);user-select:none;}
+.cf-button:hover,.cal-filters[open]>.cf-button{background:var(--dark);color:#fff;box-shadow:none;}
+.cf-count{background:var(--dark);color:#fff;border-radius:999px;padding:0 7px;font-size:12px;line-height:18px;}
+.cal-filters[open] .cf-count,.cf-button:hover .cf-count{background:#fff;color:var(--dark);}
+.cf-panel{position:absolute;right:0;top:calc(100% + 8px);z-index:30;width:270px;background:#fff;border-radius:16px;
+padding:14px 16px;box-shadow:0 12px 32px rgba(0,0,0,.14),0 0 0 1px rgba(0,0,0,.05);}
+.cf-sec{font-size:12px;font-weight:700;color:var(--muted);margin:0 0 6px;}
+.cf-rows{display:flex;flex-direction:column;gap:2px;margin-bottom:12px;}
+.cf-row{display:block;padding:6px 6px;margin:0 -6px;border-radius:8px;color:var(--dark);text-decoration:none;font-size:14px;}
+.cf-row:hover{background:#f3efe7;}
+.cf-label{display:flex;align-items:center;gap:9px;}
+.cf-box{width:17px;height:17px;flex:none;border-radius:5px;box-shadow:inset 0 0 0 1.6px var(--dark);
+display:inline-flex;align-items:center;justify-content:center;}
+.cf-box.on{background:var(--dark);color:#fff;box-shadow:none;}
+.cf-sw{width:11px;height:11px;flex:none;border-radius:3px;}
+.cf-sw.bookings{background:#1f4bb8;} .cf-sw.requests{background:#f6b800;}
+.cf-sw.blocks{background:repeating-linear-gradient(135deg,#8a8478 0 2px,#f3efe7 2px 4px);box-shadow:inset 0 0 0 1px #8a8478;}
+.cf-building{width:100%;height:36px;}
+.cf-foot{display:flex;align-items:center;justify-content:space-between;margin-top:14px;}
+.cf-reset{font-size:13px;color:var(--muted);text-decoration:underline;text-underline-offset:3px;}
+.cf-reset:hover{color:var(--dark);}
+.cf-done{border:0;background:var(--dark);color:#fff;border-radius:999px;padding:7px 16px;font:700 13px/1 inherit;
+font-family:inherit;cursor:pointer;}
+.cf-summary{font-size:13px;color:var(--muted);margin:-4px 0 12px;}
+@media(max-width:760px){.cf-panel{right:auto;left:0;}}
 /* Week view cap: hidden entries, the per-day "+N more" and the Expand switch. */
 html:not(.cal-expanded) .mc-col:not(.open) .mc-more-item{display:none;}
 .mc-day-more{align-self:stretch;border:1px dashed var(--border);background:transparent;border-radius:8px;padding:5px 7px;
@@ -2423,9 +2454,29 @@ MYCAL_JS = r"""
     card.classList.add('loading');
     fetch(url, { headers: { Accept: 'text/html' } })
       .then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); })
-      .then(function (html) { card.outerHTML = html; if (href) history.replaceState(null, '', href); remember(); })
+      .then(function (html) {
+        // Ticking a filter redraws the card: keep the Filters panel open.
+        var open = !!card.querySelector('.cal-filters[open]');
+        card.outerHTML = html;
+        if (open) { var f = document.querySelector('#mycal .cal-filters'); if (f) f.open = true; }
+        if (href) history.replaceState(null, '', href); remember();
+      })
       .catch(function () { if (href) window.location = href; else card.classList.remove('loading'); });
   }
+  // The Filters panel closes with Done, Escape, or a click outside it.
+  document.addEventListener('click', function (e) {
+    var done = e.target.closest('.cf-done');
+    if (done) { done.closest('.cal-filters').open = false; return; }
+    document.querySelectorAll('.cal-filters[open]').forEach(function (f) {
+      if (!f.contains(e.target)) f.open = false;
+    });
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape') return;
+    document.querySelectorAll('.cal-filters[open]').forEach(function (f) {
+      f.open = false; var s = f.querySelector('summary'); if (s) s.focus();
+    });
+  });
   document.addEventListener('click', function (e) {
     var a = e.target.closest('#mycal a[data-fragment]');
     if (!a) return;
