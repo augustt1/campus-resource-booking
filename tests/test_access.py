@@ -1579,7 +1579,7 @@ def test_staff_dashboard_has_no_campus_schedule(client, sign_in_as, dash):
 def test_admin_dashboard_is_tiles_calendar_and_requests(client, sign_in_as, dash, monkeypatch):
     sign_in_as(ADMIN)
     page = client.get("/").text
-    assert "Today on campus" in page and "Campus calendar" in page
+    assert "Campus at a glance" in page and "Campus calendar" in page
     for gone in ("Bookings per week", "Busiest times of day", "Today's schedule", "Blocked times",
                  "Most in-demand", "Popular right now", "Waiting for your decision"):
         assert f"<h3>{gone}" not in page, gone                     # (card titles; menus may still link)
@@ -2128,17 +2128,90 @@ def test_banner_shows_requests_and_waitlist_chips(client, sign_in_as, dash, monk
     assert "1 request waiting" in page and "Waiting for 1 room" in page
 
 
-def test_admin_sees_what_needs_attention(client, sign_in_as, dash, monkeypatch):
+def test_admin_sees_what_needs_them(client, sign_in_as, dash, monkeypatch):
     sign_in_as(ADMIN)
     monkeypatch.setattr(main, "activity_today", lambda: {"made": 0, "cancelled": 0, "decisions": 0, "security": 2})
-    now = main.datetime.now()
+    page = client.get("/").text
+    assert "Campus at a glance" in page and "Needs you" in page and "2 security alerts" in page
+    assert "Needs attention" not in page and "things need you" not in page and 'class="stat-flag' not in page
+
+
+def test_glance_is_all_clear_when_nothing_needs_doing(client, sign_in_as, dash, monkeypatch):
+    sign_in_as(ADMIN)
+    monkeypatch.setattr(main, "activity_today", lambda: {"made": 0, "cancelled": 0, "decisions": 0, "security": 0})
+    page = client.get("/").text
+    assert "All clear" in page and "nothing needs you right now" in page and 'class="nu-chip' not in page
+
+
+def test_a_room_closed_for_maintenance_is_not_a_job(client, sign_in_as, dash, monkeypatch):
+    sign_in_as(ADMIN)
+    monkeypatch.setattr(main, "activity_today", lambda: {"made": 0, "cancelled": 0, "decisions": 0, "security": 0})
     block = {**booking("admin-1", "blocked"), "booking_date": date.today().isoformat(), "start_time": "00:00",
              "end_time": "23:59", "purpose": "Maintenance: lights", "resource_name": "AI Lab 1"}
     monkeypatch.setattr(main, "list_blocks", lambda since=None: [block])
     page = client.get("/").text
-    assert "Needs attention" in page and "2 security alerts today" in page
-    if now.strftime("%H:%M") < "23:59":
-        assert "AI Lab 1 out of use now (maintenance)" in page
+    assert "All clear" in page
+    if main.datetime.now().strftime("%H:%M") < "23:59":
+        assert "1 room closed" in page
+
+
+def _pending_req(bid, start, end, made_days_ago=0):
+    return {**booking(f"user-{bid}", "pending"), "booking_id": bid, "resource_id": 5, "resource_name": "IMC 105",
+            "start_time": start, "end_time": end, "user_department": None, "resource_department": None,
+            "university_id": "U1", "purpose": "", "user_role": "student",
+            "created_at": main.datetime.now() - timedelta(days=made_days_ago)}
+
+
+def test_needs_you_finds_clashes_and_old_requests():
+    now = main.datetime.now()
+    t = {"no_shows_today": 0}
+    jobs = main._needs_you({}, t, [_pending_req(1, "10:00", "11:00", 3), _pending_req(2, "10:30", "11:30")], now)
+    titles = [j["title"] for j in jobs]
+    assert "2 requests clash" in titles and "1 waiting 2+ days" in titles
+    assert all(j["about"] == "requests" for j in jobs)
+    # Decide one of them and both jobs go away by themselves.
+    assert main._needs_you({}, t, [_pending_req(2, "10:30", "11:30")], now) == []
+
+
+def test_needs_you_orders_urgent_first_and_flags_the_right_tile(monkeypatch):
+    monkeypatch.setattr(main, "activity_today", lambda: {"security": 3})
+    jobs = main._needs_you({}, {"no_shows_today": 2}, [_pending_req(1, "10:00", "11:00", 3)], main.datetime.now())
+    assert [j["tone"] for j in jobs] == ["risk", "warn", "warn"]
+    assert jobs[0]["about"] == "security" and jobs[-1]["about"] == "today"
+    assert "\u2011" in jobs[-1]["title"]                 # "no-shows" never splits at the hyphen
+
+
+def test_seen_hides_a_job_until_something_new_happens(client, sign_in_as, dash, monkeypatch):
+    sign_in_as(ADMIN)
+    count = {"n": 2}
+    monkeypatch.setattr(main, "activity_today", lambda: {"made": 0, "cancelled": 0, "decisions": 0,
+                                                         "security": count["n"]})
+    assert "2 security alerts" in client.get("/").text
+    client.post("/attention/seen", data={"key": "security:2"})
+    page = client.get("/").text
+    assert "2 security alerts" not in page and "All clear" in page
+    count["n"] = 3                                         # a new alert: it comes back
+    assert "3 security alerts" in client.get("/").text
+
+
+def test_only_admins_can_mark_jobs_seen(client, sign_in_as):
+    sign_in_as(STUDENT)
+    r = client.post("/attention/seen", data={"key": "security:2"})
+    assert r.status_code in (302, 303) and "/attention" not in r.headers.get("location", "")
+
+
+def test_requests_page_filters_clashes_and_old(client, sign_in_as, monkeypatch):
+    sign_in_as(ADMIN)
+    monkeypatch.setattr(main, "list_pending", lambda: [_pending_req(1, "10:00", "11:00", 3), _pending_req(2, "10:30", "11:30"),
+                                                       {**_pending_req(3, "15:00", "16:00"), "resource_id": 9}])
+    monkeypatch.setattr(main, "my_overlaps", lambda *a: [])
+    monkeypatch.setattr(main, "has_clash", lambda *a: False)
+    monkeypatch.setattr(main, "booking_records", lambda ids: {})
+    monkeypatch.setattr(main, "list_activity", lambda **kw: [])
+    page = client.get("/requests?reason=clash").text
+    assert "Clashing (2)" in page and "Waiting 2+ days (1)" in page
+    assert page.count('class="rq-card') == 2
+    assert client.get("/requests?reason=old").text.count('class="rq-card') == 1
 
 
 def test_greeting_fits_the_time_of_day():

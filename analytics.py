@@ -307,6 +307,7 @@ def today_snapshot(now=None):
               COUNT(*) FILTER (WHERE b.booking_date = %(today)s AND s.code IN ('confirmed', 'completed')) AS today,
               COUNT(*) FILTER (WHERE b.booking_date = %(today)s AND s.code = 'confirmed'
                                AND b.start_time > %(clock)s) AS to_come,
+              COUNT(*) FILTER (WHERE b.booking_date = %(today)s AND s.code = 'no_show') AS no_shows,
               COUNT(*) FILTER (WHERE b.booking_date BETWEEN %(w1)s AND %(today)s AND {_REAL}) AS last_7,
               COUNT(*) FILTER (WHERE b.booking_date BETWEEN %(w2)s AND %(w2_end)s AND {_REAL}) AS prev_7
             FROM bookings b JOIN booking_statuses s ON s.status_id = b.status_id
@@ -318,7 +319,7 @@ def today_snapshot(now=None):
     resources = _run("SELECT COUNT(*) AS n FROM resources WHERE is_active", fetch="one")["n"]
     return {
         "in_use_now": row["in_use"], "checked_in_now": row["checked_in_now"], "resources": resources,
-        "bookings_today": row["today"], "still_to_come": row["to_come"],
+        "bookings_today": row["today"], "still_to_come": row["to_come"], "no_shows_today": row["no_shows"],
         "last_7_days": row["last_7"], "previous_7_days": row["prev_7"],
         "change": row["last_7"] - row["prev_7"],
     }

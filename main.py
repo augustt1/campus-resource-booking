@@ -603,18 +603,26 @@ def _busiest_card(days=7, which="all", page="/reports", data=None):
     return Card("Busiest times of day", controls, chart, hint=shown, id="busiest")
 
 
-def _admin_overview(days=7, which="all"):
-    """What an admin needs first: today, requests to decide, then the trend."""
-    got = _together(today=today_snapshot, pending=list_pending)
-    t = got["today"]
-    waiting = len(got["pending"])
+def _admin_overview(session, now=None):
+    """The admin's first card, "Campus at a glance": four figures for the state
+    of campus, then "Needs you", the jobs to sort out. Returns the card and the
+    waiting requests (the dashboard lists those further down)."""
+    now = now or datetime.now()
+    got = _together(today=today_snapshot, pending=list_pending, blocks=list_blocks)
+    t, pending = got["today"], got["pending"]
+    jobs = [j for j in _needs_you(session, t, pending, now) if not j.get("hidden")]
+    closed = len({b["resource_id"] for b in got["blocks"] if _is_now(b, now)})
+    waiting = len(pending)
     change = t["change"]
     trend = ("Same as the week before" if change == 0 else
              f'{"▲" if change > 0 else "▼"} {abs(change)} {"more" if change > 0 else "fewer"} than the week before')
+    in_use_note = (f'{t["checked_in_now"]} checked in, {t["in_use_now"] - t["checked_in_now"]} not yet'
+                   if t["in_use_now"] else "resources with a booking running")
+    if closed:
+        in_use_note += f' · {closed} room{"s" if closed != 1 else ""} closed'
     tiles = StatsRow(
-        Stat("In use right now", t["in_use_now"], unit=f'of {t["resources"]}',
-             note=(f'{t["checked_in_now"]} checked in, {t["in_use_now"] - t["checked_in_now"]} not yet'
-                   if t["in_use_now"] else "resources with a booking running"), href="/book?view=day"),
+        Stat("In use right now", t["in_use_now"], unit=f'of {t["resources"]}', note=in_use_note,
+             href="/book?view=day"),
         Stat("Bookings today", t["bookings_today"],
              note=f'{t["still_to_come"]} still to come' if t["still_to_come"] else "none still to come"),
         Stat("Awaiting your approval", waiting,
@@ -623,39 +631,123 @@ def _admin_overview(days=7, which="all"):
         Stat("Last 7 days", t["last_7_days"], unit="bookings", note=trend,
              note_tone="up" if change > 0 else "down" if change < 0 else "", href="/reports?days=7"),
     )
+    card = Div(
+        Div(H3("Campus at a glance"), cls="card-head"),
+        Div(tiles, _needs_you_panel(jobs), cls="card-body"),
+        # Coming back with the browser's Back button shows the page as it
+        # was; reload it so the figures and jobs are current. Seen reloads
+        # the page: keep it where it was instead of jumping.
+        Script("addEventListener('pageshow',function(e){if(e.persisted)location.reload();});"
+               "document.querySelectorAll('.nu-form').forEach(function(f){f.addEventListener('submit',"
+               "function(){sessionStorage.setItem('glanceY',String(scrollY));});});"
+               "var y=sessionStorage.getItem('glanceY');if(y!==null){sessionStorage.removeItem('glanceY');"
+               "addEventListener('DOMContentLoaded',function(){scrollTo(0,+y);});}"),
+        cls="card glance", id="glance")
+    return card, pending
 
-    return Card("Today on campus", tiles, hint=_pretty_date(date.today().isoformat(), "%A %d %B")), got["pending"]
+
+ATTN_STARTS_WITHIN = timedelta(hours=2)
+ATTN_OLD_AFTER = timedelta(days=2)
 
 
-def _needs_attention(pending, now=None):
-    """Things an admin should act on now; None when there is nothing."""
-    now = now or datetime.now()
-    today, clock = now.date().isoformat(), now.strftime("%H:%M")
-    soon = (now + timedelta(hours=2)).strftime("%H:%M")
-    items = []
+def _seen_today(session):
+    """The jobs this admin has marked Seen today (they reset each day)."""
+    seen = session.get("attn_seen") or {}
+    return set(seen.get("keys", [])) if seen.get("day") == date.today().isoformat() else set()
+
+
+def _needs_you(session, t, pending, now):
+    """What an admin has to sort out, most urgent first. Each job is a dict:
+    tone (risk/warn), title, detail, href, about (which figure it belongs to)
+    and key (set for jobs that can be marked Seen: the count is part of the
+    key, so a new alert brings the job back). A job disappears by itself once
+    it is dealt with, because everything is worked out from the data."""
+    seen = _seen_today(session)
+    jobs = []
     try:
         alerts = activity_today()["security"]
     except Exception:
         alerts = 0
     if alerts:
-        items.append(A(f'{alerts} security alert{"s" if alerts != 1 else ""} today',
-                       href="/activity?view=security", cls="attn-item risk"))
+        jobs.append(dict(hidden=f"security:{alerts}" in seen, tone="risk", title=f'{alerts} security alert{"s" if alerts != 1 else ""}',
+                         detail="Wrong passwords or room codes today", about="security", key=f"security:{alerts}",
+                         href=_activity_url(view="security", frm=now.date().isoformat())))
+    today, clock = now.date().isoformat(), now.strftime("%H:%M")
+    soon = (now + ATTN_STARTS_WITHIN).strftime("%H:%M")
     starting = [b for b in pending if b["booking_date"] == today and clock <= b["start_time"] <= soon]
     if starting:
-        items.append(A(f'{len(starting)} request{"s" if len(starting) != 1 else ""} '
-                       f'start{"s" if len(starting) == 1 else ""} within 2 hours', href="/requests", cls="attn-item warn"))
-    try:
-        out = [b for b in list_blocks() if _is_now(b, now)]
-    except Exception:
-        out = []
-    for b in out[:3]:
-        items.append(A(f'{b["resource_name"]} out of use now ({_split_label(b["purpose"])[0].lower()})',
-                       href="/blocks", cls="attn-item"))
-    if len(out) > 3:
-        items.append(A(f"+{len(out) - 3} more rooms out of use", href="/blocks", cls="attn-item"))
-    if not items:
-        return None
-    return Div(Strong("Needs attention", cls="attn-title"), *items, cls="attn")
+        b = starting[0]
+        jobs.append(dict(tone="risk", title=f'{len(starting)} request{"s" if len(starting) != 1 else ""} '
+                                            f'start{"s" if len(starting) == 1 else ""} soon',
+                         detail=f'{b["resource_name"]} at {b["start_time"]}', about="requests",
+                         href=f'/requests#rq-{b["booking_id"]}'))
+    clashing = [b for b in pending if _request_clashes(pending)[b["booking_id"]]]
+    if clashing:
+        b = clashing[0]
+        jobs.append(dict(tone="warn", title=f"{len(clashing)} requests clash",
+                         detail=f'{b["resource_name"]} · {_day_label(b["booking_date"])} {b["start_time"]}',
+                         about="requests", href="/requests?reason=clash"))
+    old = _old_requests(pending, now)
+    if old:
+        oldest = min(old, key=lambda b: b["created_at"])
+        jobs.append(dict(tone="warn", title=f'{len(old)} waiting 2+ days',
+                         detail=f'Oldest asked {_asked_on(oldest["created_at"])}', about="requests",
+                         href="/requests?reason=old"))
+    no_shows = t.get("no_shows_today") or 0
+    if no_shows:
+        jobs.append(dict(hidden=f"noshow:{no_shows}" in seen, tone="warn", title=f'{no_shows} no\u2011show{"s" if no_shows != 1 else ""} today',
+                         detail="Booked, but nobody checked in", about="today", key=f"noshow:{no_shows}",
+                         href=f"/bookings?status=no_show&d={today}"))
+    return jobs
+
+
+def _old_requests(pending, now=None):
+    """Requests asked more than two days ago and still undecided."""
+    now = now or datetime.now()
+    out = []
+    for b in pending:
+        ts = b.get("created_at")
+        if not ts:
+            continue
+        ref = datetime.now(ts.tzinfo) if getattr(ts, "tzinfo", None) and now.tzinfo is None else now
+        if ref - ts > ATTN_OLD_AFTER:
+            out.append(b)
+    return out
+
+
+def _asked_on(ts):
+    return ts.strftime("%a %d %b") if ts else ""
+
+
+def _needs_you_panel(jobs):
+    """The grey panel under the figures: a chip per job, or All clear."""
+    if not jobs:
+        return Div(Span(cls="glance-dot ok"), Strong("All clear"),
+                   Span(" · nothing needs you right now", cls="muted"), cls="needs-you clear")
+
+    def chip(j):
+        seen = Form(Hidden(name="key", value=j["key"]),
+                    Button("×", cls="nu-seen", title="Seen: hide until tomorrow", aria_label=f'Mark "{j["title"]}" as seen'),
+                    method="post", action="/attention/seen", cls="nu-form") if j.get("key") else None
+        return Div(A(Span(cls=f'glance-dot {j["tone"]}'),
+                     Span(Span(j["title"], cls="nu-title"), Span(j["detail"], cls="nu-detail"), cls="nu-text"),
+                     href=j["href"], cls="nu-link"),
+                   seen, cls=f'nu-chip {j["tone"]}')
+    return Div(Div(Strong("Needs you"), Span(str(len(jobs)), cls="nu-count"), cls="nu-head"),
+               Div(*[chip(j) for j in jobs], cls="nu-grid"), cls="needs-you")
+
+
+@rt("/attention/seen")
+def post(session, key: str = ""):
+    """Hide a Needs you job (security alerts, no-shows) until tomorrow."""
+    guard = admin_only(session, "/")
+    if guard:
+        return guard
+    keys = _seen_today(session)
+    if key and len(key) <= 40 and key.split(":")[0] in ("security", "noshow"):
+        keys.add(key)
+    session["attn_seen"] = {"day": date.today().isoformat(), "keys": sorted(keys)[-20:]}
+    return RedirectResponse("/", status_code=303)
 
 
 def _requests_card(pending):
@@ -719,8 +811,8 @@ def get(req, session, msg: str = "", kind: str = "info", days: str = "", which: 
     if admin:
         # What an admin needs to act on today: anything urgent, the numbers,
         # the campus calendar, and any requests waiting. Trends live on Reports.
-        tiles, pending = _admin_overview()
-        blocks += [_needs_attention(pending), tiles, _my_calendar(session, cal)]
+        glance, pending = _admin_overview(session)
+        blocks += [glance, _my_calendar(session, cal)]
         if pending:
             blocks.append(_requests_card(pending))
         actions = [_new_action(session), A("Reports", href="/reports", cls="btn btn-ghost")]
@@ -1063,11 +1155,19 @@ def get(req, session):
     return HTMLResponse(to_xml(_my_calendar(session, _cal_from_request(req))))
 
 
+def _plus(label):
+    """A button label with a drawn plus sign. The font's own "+" sits below
+    the middle of the text, so it never lines up with the words."""
+    return (NotStr('<svg class="btn-plus" viewBox="0 0 12 12" width="11" height="11" fill="none" aria-hidden="true">'
+                   '<path d="M6 1v10M1 6h10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>'),
+            label)
+
+
 def _new_action(session):
     """The main button: admins block a resource; everyone else books one."""
     if is_admin(session):
-        return A("+ Block a resource", href="/blocks/new", cls="btn btn-primary")
-    return A("+ Book a room", href="/book", cls="btn btn-primary")
+        return A(*_plus("Block a resource"), href="/blocks/new", cls="btn btn-primary")
+    return A(*_plus("Book a room"), href="/book", cls="btn btn-primary")
 
 
 # ---------------- Resources ----------------
@@ -1206,7 +1306,7 @@ def get(session, msg: str = "", kind: str = "info", rtype: str = "", q: str = ""
              hint=f"{unused_n} active room{'s' if unused_n != 1 else ''} unused in the last 30 days", flush=True),
         subtitle="Every bookable room and piece of equipment: add, edit, or take one out of use.",
         active="/resources", user=user,
-        actions=[A("+ Add a room", href="/resources/new", cls="btn btn-primary")],
+        actions=[A(*_plus("Add a room"), href="/resources/new", cls="btn btn-primary")],
     )
 
 
@@ -3045,7 +3145,8 @@ def post(wid: int, session, note: str = ""):
 # ---------------- Requests (admins) ----------------
 # Every booking that needs an admin's decision, with why: a second
 # resource at the same time, or a resource owned by another department.
-REQUEST_REASONS = {"": "All", "second": "Second resource", "department": "Outside department"}
+REQUEST_REASONS = {"": "All", "second": "Second resource", "department": "Outside department",
+                   "clash": "Clashing", "old": "Waiting 2+ days"}
 
 
 def _request_reasons(b):
@@ -3139,10 +3240,15 @@ def get(session, reason: str = "", msg: str = "", kind: str = "info"):
     back = "/requests" + (f"?reason={reason}" if reason else "")
     got = _together(pending=list_pending, decided=lambda: list_activity(kind="request", limit=30))
     review = _request_review(got["pending"])
+    old = {b["booking_id"] for b in _old_requests(got["pending"])}
     counts = {"": len(review), "second": sum(bool(r["others"]) for r in review),
-              "department": sum(r["dept"] for r in review)}
+              "department": sum(r["dept"] for r in review),
+              "clash": sum(bool(r["clashes"]) for r in review),
+              "old": sum(r["b"]["booking_id"] in old for r in review)}
     shown = [r for r in review if not ((reason == "second" and not r["others"]) or
-                                       (reason == "department" and not r["dept"]))]
+                                       (reason == "department" and not r["dept"]) or
+                                       (reason == "clash" and not r["clashes"]) or
+                                       (reason == "old" and r["b"]["booking_id"] not in old))]
 
     def card(r):
         b = r["b"]
@@ -3195,7 +3301,9 @@ def get(session, reason: str = "", msg: str = "", kind: str = "info"):
     clean = [r for r in review if not r["taken"] and not r["clashes"]]
     chips = Div(*[A(f'{label} ({counts[key]})', href="/requests" + (f"?reason={key}" if key else ""),
                     cls="chip", aria_current="true" if key == reason else None)
-                  for key, label in REQUEST_REASONS.items()],
+                  for key, label in REQUEST_REASONS.items()
+                  # The last two only appear when they apply (they come from the dashboard).
+                  if key not in ("clash", "old") or counts[key] or key == reason],
                 Span("One request can need approval for both reasons.", cls="muted", style="font-size:12px;margin-left:6px")
                 if counts["second"] and counts["department"] else None,
                 Span(cls="spacer"),
@@ -3520,7 +3628,7 @@ def get(session, msg: str = "", kind: str = "info"):
                      hint="The last 30 days", flush=True) if earlier else None,
                 subtitle="Resources taken out of use for maintenance, exams, teaching or events.",
                 active="/blocks", user=current_user(session),
-                actions=[A("+ Block a resource", href="/blocks/new", cls="btn btn-primary")])
+                actions=[A(*_plus("Block a resource"), href="/blocks/new", cls="btn btn-primary")])
 
 
 def _room_checklist(resources, chosen, taken, blocked):

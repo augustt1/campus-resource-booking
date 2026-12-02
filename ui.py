@@ -653,11 +653,31 @@ box-shadow:inset 0 0 0 1px #8a8478;}
 .mc-col.past{opacity:.55;}
 .mc-week.campus .mc-item{flex-wrap:wrap;row-gap:0;}
 .mc-week.campus .mc-what{white-space:normal;overflow:visible;flex-basis:100%;line-height:1.25;font-size:12px;}
-.attn{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:12px 16px;margin-bottom:18px;border-radius:18px;
-background:#fff6d6;}
-.attn-title{margin-right:6px;}
-.attn-item{padding:5px 12px;border-radius:999px;background:#fff;font-size:13px;font-weight:700;}
-.attn-item.risk{background:#fbd9d4;color:#97180f;}.attn-item.warn{background:#fdedb8;}
+.btn-plus{display:inline-block;vertical-align:middle;margin:0 7px 0 0;position:relative;top:-2px;}
+/* Campus at a glance (admin dashboard): the four figures, then "Needs you",
+   the jobs to sort out. Words only break between words, never at a hyphen. */
+.glance-dot{display:inline-block;flex:none;width:9px;height:9px;border-radius:50%;background:#8a8478;}
+.glance-dot.ok{background:#1d9e75;} .glance-dot.warn{background:#e3a008;} .glance-dot.risk{background:#e63027;}
+.needs-you{margin-top:14px;background:#efeae0;border-radius:16px;padding:12px;}
+.needs-you.clear{display:flex;align-items:center;gap:8px;padding:12px 16px;font-size:14px;}
+.needs-you.clear .muted{font-weight:500;}
+.nu-head{display:flex;align-items:center;gap:8px;margin:0 2px 10px;font-size:14px;}
+.nu-count{background:var(--dark);color:#fff;border-radius:999px;padding:1px 8px;font-size:12px;font-weight:700;}
+.nu-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;align-items:stretch;}
+.nu-chip{position:relative;display:flex;background:#fff;border-radius:12px;min-width:0;transition:box-shadow .15s,transform .15s;}
+.nu-chip:hover{box-shadow:0 4px 14px rgba(0,0,0,.08);transform:translateY(-1px);}
+.nu-link{display:flex;align-items:flex-start;gap:10px;flex:1;min-width:0;padding:12px 30px 12px 14px;
+color:var(--dark);text-decoration:none;}
+.nu-link .glance-dot{margin-top:5px;}
+.nu-text{display:flex;flex-direction:column;gap:2px;min-width:0;hyphens:none;overflow-wrap:normal;word-break:normal;}
+.nu-title{font-size:14px;font-weight:700;line-height:1.35;}
+.nu-detail{font-size:13px;color:var(--muted);line-height:1.35;}
+.nu-seen{position:absolute;top:6px;right:6px;width:24px;height:24px;border:0;border-radius:8px;background:transparent;
+color:var(--muted);font-size:16px;line-height:1;cursor:pointer;}
+.nu-seen:hover{background:#efeae0;color:var(--dark);}
+.nu-form{display:inline;margin:0;}
+@media(max-width:1000px){.nu-grid{grid-template-columns:repeat(2,minmax(0,1fr));}}
+@media(max-width:520px){.nu-grid{grid-template-columns:1fr;}}
 @media(max-width:640px){
   .mc-week{grid-template-columns:1fr!important;}
   .mc-week .mc-col.past{display:none;}
