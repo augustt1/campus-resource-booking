@@ -26,6 +26,12 @@ PASSWORD_RULES = [
 ]
 
 
+# One client, kept for the life of the app, so each sign-in reuses an
+# open HTTPS connection to Supabase instead of setting up a new one
+# (about half a second saved on every sign-in).
+_client = httpx.Client(timeout=TIMEOUT, limits=httpx.Limits(keepalive_expiry=300))
+
+
 class AuthUnavailable(Exception):
     """The sign-in service could not be reached or is not configured."""
 
@@ -47,12 +53,11 @@ def sign_in(email, password):
     """
     url, key = _config()
     try:
-        r = httpx.post(
+        r = _client.post(
             f"{url}/auth/v1/token",
             params={"grant_type": "password"},
             headers={"apikey": key},
             json={"email": email, "password": password},
-            timeout=TIMEOUT,
         )
     except httpx.HTTPError as e:
         raise AuthUnavailable(str(e)) from e
@@ -64,15 +69,24 @@ def sign_in(email, password):
     raise AuthUnavailable(f"Sign-in service returned {r.status_code}")
 
 
+def warm_up():
+    """Touch the sign-in service so the connection to it is open and ready.
+    Errors are ignored: this is only to save time on the next sign-in."""
+    try:
+        url, key = _config()
+        _client.get(f"{url}/auth/v1/health", headers={"apikey": key})
+    except (AuthUnavailable, httpx.HTTPError):
+        pass
+
+
 def change_password(access_token, new_password):
     """Set a new password for the signed-in person. Returns True on success."""
     url, key = _config()
     try:
-        r = httpx.put(
+        r = _client.put(
             f"{url}/auth/v1/user",
             headers={"apikey": key, "Authorization": f"Bearer {access_token}"},
             json={"password": new_password},
-            timeout=TIMEOUT,
         )
     except httpx.HTTPError as e:
         raise AuthUnavailable(str(e)) from e

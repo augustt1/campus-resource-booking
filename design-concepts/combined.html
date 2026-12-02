@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Campus Booking combined design</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;800;900&family=Jost:wght@400;500;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+:root{--ink:#141414;--paper:#f2ede3;--red:#e63027;--blue:#1f4bb8;--yel:#ffd000;--green:#1f9d55}
+body{background:#e9e9ec;padding:40px 0 80px;font-family:'Jost',sans-serif;color:var(--ink)}
+.frame{width:1200px;margin:0 auto;border-radius:14px;overflow:hidden;background:var(--paper);box-shadow:0 30px 60px -30px rgba(0,0,0,.35)}
+
+nav{display:flex;align-items:stretch;height:66px;background:var(--ink);color:var(--paper)}
+.logo{display:flex;align-items:center;gap:7px;padding:0 24px;background:var(--yel);color:var(--ink);font:900 19px 'Archivo';text-transform:uppercase;letter-spacing:-.3px}
+.logo .c{width:18px;height:18px;border-radius:50%;background:var(--red)}
+.logo .s{width:17px;height:17px;background:var(--blue)}
+.logo .t{width:0;height:0;border-left:10px solid transparent;border-right:10px solid transparent;border-bottom:18px solid var(--ink)}
+.logo b{margin-left:6px}
+nav a{display:flex;align-items:center;padding:0 20px;font:600 14px 'Archivo';text-transform:uppercase;letter-spacing:1.4px;color:#a9a49a}
+nav a.on{color:#fff;box-shadow:inset 0 -5px 0 var(--yel)}
+.me{margin-left:auto;display:flex;align-items:center;gap:10px;padding:0 24px;font:600 14px 'Archivo'}
+.me i{width:30px;height:30px;border-radius:50%;background:var(--red);display:grid;place-items:center;font-style:normal;font-size:12px;color:#fff}
+
+.hero{display:grid;grid-template-columns:1fr 360px;border-bottom:5px solid var(--ink)}
+.hl{padding:36px 38px 30px;position:relative;overflow:hidden;border-right:5px solid var(--ink)}
+.hl .circle{position:absolute;right:-40px;top:-70px;width:300px;height:300px;border-radius:50%;background:var(--red)}
+.hl .bar{position:absolute;right:150px;bottom:0;width:54px;height:190px;background:var(--blue)}
+.hl .tri{position:absolute;right:40px;bottom:0;width:0;height:0;border-left:60px solid transparent;border-right:60px solid transparent;border-bottom:100px solid var(--yel)}
+.hl h1{position:relative;font:900 92px/.88 'Archivo';text-transform:uppercase;letter-spacing:-4px}
+.hl p{position:relative;font-size:19px;margin-top:18px;max-width:470px}
+.clock{display:flex;flex-direction:column;justify-content:center;align-items:flex-end;padding:30px 36px;text-align:right}
+.clock small{font:800 16px 'Archivo';text-transform:uppercase;letter-spacing:1px}
+.clock b{font:900 96px/1 'Archivo';letter-spacing:-4px;margin:4px 0}
+.clock .live{display:flex;align-items:center;gap:8px;margin-top:10px;font:700 12px 'JetBrains Mono';letter-spacing:1px;text-transform:uppercase}
+.clock .live i{width:10px;height:10px;border-radius:50%;background:var(--red)}
+
+.nums{display:grid;grid-template-columns:repeat(4,1fr);border-bottom:5px solid var(--ink)}
+.num{padding:20px 30px 18px;border-right:3px solid var(--ink);position:relative}
+.num:last-child{border:0}
+.num b{display:block;font:900 72px/1 'Archivo';letter-spacing:-3.5px}
+.num small{display:flex;align-items:center;gap:8px;font:800 13px 'Archivo';text-transform:uppercase;letter-spacing:1.2px;margin-top:6px}
+.num .shape{position:absolute;right:22px;top:22px}
+.num.yel{background:var(--yel)}
+.num.blue{background:var(--blue);color:var(--paper)}
+
+.board{background:var(--ink);color:#fff;padding:24px 38px 28px}
+.board h2{display:flex;justify-content:space-between;align-items:center;font:900 15px 'Archivo';text-transform:uppercase;letter-spacing:3px;color:var(--yel);margin-bottom:12px}
+.board h2 span{color:#8a857b;letter-spacing:1px;font-weight:700}
+.bh,.br{display:grid;grid-template-columns:34px 150px 1.3fr 120px 1fr 190px;align-items:center}
+.bh{font:600 11px 'Archivo';text-transform:uppercase;letter-spacing:2px;color:#8a857b;padding:6px 0;border-bottom:1px solid #333}
+.br{padding:14px 0;border-bottom:1px solid #262626;font:600 18px 'Archivo'}
+.br .t{font:700 20px 'JetBrains Mono';color:var(--yel)}
+.br .g{font:500 15px 'JetBrains Mono';background:#262626;padding:3px 8px;border-radius:2px;justify-self:start}
+.st{justify-self:end;font:800 13px 'Archivo';text-transform:uppercase;letter-spacing:1.5px;padding:6px 12px;display:flex;align-items:center;gap:8px}
+.st.ok{background:var(--blue);color:#fff}
+.st.no{background:var(--red);color:#fff}
+.st.later{border:2px solid #555;color:#bbb}
+.st.blk{background:var(--paper);color:var(--ink)}
+.sq{width:16px;height:16px;background:var(--blue)}
+.ci{width:17px;height:17px;border-radius:50%;background:var(--red)}
+.tr{width:0;height:0;border-left:9px solid transparent;border-right:9px solid transparent;border-bottom:16px solid var(--yel)}
+.bk{width:16px;height:16px;background:var(--paper);border:2px solid #fff}
+
+.low{display:grid;grid-template-columns:1fr 1fr 1fr}
+.low>div{padding:26px 30px}
+.low>div+div{border-left:3px solid var(--ink)}
+h3{font:900 22px 'Archivo';text-transform:uppercase;letter-spacing:-.5px;margin-bottom:16px}
+.shapes{display:flex;align-items:flex-end;gap:12px;height:170px;border-bottom:3px solid var(--ink)}
+.shapes div{flex:1}
+.shapes div:nth-child(3n+1){background:var(--blue)}.shapes div:nth-child(3n+2){background:var(--red);border-radius:200px 200px 0 0}.shapes div:nth-child(3n){background:var(--yel)}
+.shapes div.fut{background:repeating-linear-gradient(45deg,var(--ink) 0 2px,transparent 2px 8px)!important;border:2px solid var(--ink);border-bottom:0;border-radius:0!important}
+.caps{display:flex;gap:12px;font:700 11px 'Archivo';text-transform:uppercase;letter-spacing:.5px;margin-top:7px}.caps span{flex:1;text-align:center}
+.hb{display:grid;grid-template-columns:150px 1fr 40px;align-items:center;gap:10px;margin:10px 0;font:600 14px 'Archivo'}
+.hb div{height:22px;background:var(--ink)}
+.hb div.y{background:var(--yel);border:2px solid var(--ink)}
+.means{background:var(--yel)}
+.means p{font:600 21px/1.35 'Archivo'}
+.means p mark{background:var(--ink);color:var(--yel);padding:0 5px}
+.means .act{display:inline-flex;align-items:center;gap:8px;margin-top:16px;font:800 13px 'Archivo';text-transform:uppercase;letter-spacing:1.5px;border-bottom:3px solid var(--ink);padding-bottom:3px}
+.legend{width:1200px;margin:18px auto 0;display:flex;gap:22px;font:500 14px 'Jost';color:#555}
+.legend span{display:flex;align-items:center;gap:8px}
+</style>
+</head>
+<body>
+<div class="frame" id="combo">
+  <nav>
+    <div class="logo"><span class="c"></span><span class="s"></span><span class="t"></span><b>Campus Booking</b></div>
+    <a class="on">Today</a><a>Resources</a><a>Bookings</a><a>Availability</a><a>Reports</a>
+    <div class="me"><i>JP</i>Jordan Patel · Admin ▾</div>
+  </nav>
+
+  <div class="hero">
+    <div class="hl">
+      <div class="circle"></div><div class="bar"></div><div class="tri"></div>
+      <h1>Today on<br>campus</h1>
+      <p>Seven spaces are in use, two requests need your decision, and the library is the busiest building again.</p>
+    </div>
+    <div class="clock"><small>Wednesday</small><b>10:42</b><small>2 December</small><div class="live"><i></i>Live</div></div>
+  </div>
+
+  <div class="nums">
+    <div class="num"><b>7/35</b><small>In use now</small></div>
+    <div class="num blue"><b>18</b><small>Bookings today</small></div>
+    <div class="num yel"><span class="shape ci"></span><b>2</b><small>Waiting for you →</small></div>
+    <div class="num"><b>23</b><small>Last 7 days ▲4</small></div>
+  </div>
+
+  <div class="board">
+    <h2>Now and next <span>Updated 10:42</span></h2>
+    <div class="bh"><span></span><span>Time</span><span>Resource</span><span>Room</span><span>Booked by</span><span style="text-align:right">Status</span></div>
+    <div class="br"><span class="sq"></span><span class="t">09:00</span><span>Study Room A</span><span class="g">LIB-101</span><span>Alex Chen</span><span class="st ok">Checked in</span></div>
+    <div class="br"><span class="ci"></span><span class="t">10:00</span><span>AI Lab 1</span><span class="g">ENG-204</span><span>Nigar</span><span class="st no">Not arrived</span></div>
+    <div class="br"><span class="tr"></span><span class="t">13:00</span><span>Group Room 3</span><span class="g">LIB-107</span><span>Tanwir</span><span class="st later">Later</span></div>
+    <div class="br"><span class="bk"></span><span class="t">14:00</span><span>Camera Kit 2</span><span class="g">MC-KIT2</span><span>Maintenance</span><span class="st blk">Out of use</span></div>
+  </div>
+
+  <div class="low">
+    <div>
+      <h3>Per week</h3>
+      <div class="shapes"><div style="height:32%"></div><div style="height:47%"></div><div style="height:40%"></div><div style="height:62%"></div><div style="height:96%"></div><div class="fut" style="height:42%"></div></div>
+      <div class="caps"><span>26 Oct</span><span>2 Nov</span><span>9 Nov</span><span>16 Nov</span><span>23 Nov</span><span>30 Nov</span></div>
+    </div>
+    <div>
+      <h3>Most booked type</h3>
+      <div class="hb"><span>Study Room</span><div class="y" style="width:100%"></div><span>33%</span></div>
+      <div class="hb"><span>Computer Lab</span><div style="width:62%"></div><span>21%</span></div>
+      <div class="hb"><span>Group-Work</span><div style="width:52%"></div><span>17%</span></div>
+      <div class="hb"><span>Specialist Eqpt</span><div style="width:29%"></div><span>10%</span></div>
+    </div>
+    <div class="means">
+      <h3>What it means</h3>
+      <p>Study rooms are a third of all demand. <mark>23 of 35</mark> resources weren't booked at all this month: candidates to convert.</p>
+      <span class="act">Open reports →</span>
+    </div>
+  </div>
+</div>
+<div class="legend"><span><i class="sq" style="display:inline-block"></i>Checked in</span><span><i class="ci" style="display:inline-block"></i>Not arrived</span><span><i class="tr" style="display:inline-block"></i>Later today</span><span><i class="bk" style="display:inline-block;border-color:#141414"></i>Out of use</span><span>Each status has its own shape as well as a colour</span></div>
+</body>
+</html>

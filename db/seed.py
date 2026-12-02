@@ -1,7 +1,7 @@
 # db/seed.py
 # ------------------------------------------------------------
 # Fills an empty database with demo data so the app has something
-# to show: two sign-in accounts, a campus worth of resources and sample bookings.
+# to show: three sign-in accounts (student, staff, admin), a campus worth of resources and sample bookings.
 #
 #   python db/seed.py
 #
@@ -25,6 +25,8 @@ DEMO_USERS = [
     ("student@example.com", "Alex", "Chen", "student", "U2100001",
      "Computer Science", "MSc Applied Artificial Intelligence"),
     ("staff@example.com", "Sam", "Okafor", "staff", "S1000001",
+     "Library and Learning Resources", None),
+    ("admin@example.com", "Jordan", "Patel", "admin", "A1000001",
      "Library and Learning Resources", None),
 ]
 
@@ -71,6 +73,15 @@ RESOURCES = [
     ("Academic Writing Clinic 2", "Academic Support Session", _LIB, "Library", "LIB-211", 1, "One-to-one writing support"),
     ("Maths and Stats Drop-in", "Academic Support Session", _LIB, "Library", "LIB-212", 4, "Small-group support"),
     ("Programming Help Desk", "Academic Support Session", "Computer Science", "Engineering", "ENG-012", 2, "Help with Python and coursework code"),
+    # Teaching spaces: staff only, for lectures and classes.
+    ("Lecture Theatre 1", "Lecture Hall", "Engineering", "Engineering", "ENG-LT1", 250, "Tiered seating, lecture capture"),
+    ("Lecture Theatre 2", "Lecture Hall", "Business School", "Business School", "BUS-LT2", 180, "Tiered seating, two projectors"),
+    ("Lecture Theatre 3", "Lecture Hall", _LIB, "Library", "LIB-LT3", 120, "Flat floor, step-free access"),
+    ("Classroom C1", "Classroom", "Computer Science", "Engineering", "ENG-C101", 40, "Movable desks, screen"),
+    ("Classroom C2", "Classroom", "Engineering", "Engineering", "ENG-C102", 35, "Whiteboards on three walls"),
+    ("Classroom B1", "Classroom", "Business School", "Business School", "BUS-B201", 45, "Boardroom layout"),
+    ("Classroom M1", "Classroom", "Media and Communication", "Media Centre", "MC-C1", 30, "Editing suite displays"),
+    ("Seminar Room L1", "Classroom", _LIB, "Library", "LIB-220", 25, "Seminar table, step-free access"),
     ("Research Skills Consultation", "Academic Support Session", _LIB, "Library", "LIB-214", 1, "One-to-one with a librarian"),
 ]
 

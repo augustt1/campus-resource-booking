@@ -396,9 +396,34 @@ def test_clicking_an_hour_gives_the_same_number_the_chart_showed(temp_db):
 
 
 def test_unknown_period_or_day_filter_falls_back_to_the_default():
-    assert analytics.clean_period("365", "bank holidays") == (30, "all")
+    # The busiest-times chart opens on the last 7 days, as the stakeholder asked.
+    assert analytics.clean_period("365", "bank holidays") == (7, "all")
     assert analytics.clean_period("0", "weekends") == (0, "weekends")
-    assert analytics.clean_period(None, None) == (30, "all")
+    assert analytics.clean_period(None, None) == (7, "all")
+
+
+# ---------------- turning the charts into findings ----------------
+TYPES = [{"label": "Study Room", "value": 60}, {"label": "Computer Lab", "value": 30},
+         {"label": "Specialist Equipment", "value": 10}]
+USAGE = [{"resource_name": "Study Room A", "bookings": 12}, {"resource_name": "VR Headset 2", "bookings": 0}]
+HOURS = [{"label": f"{h:02d}:00", "value": 9 if h == 14 else 1} for h in range(24)]
+K = {"total_bookings": 100, "no_show_rate": 12.0, "left_early": 0, "hours_handed_back": 0}
+
+
+def test_insights_name_the_most_and_least_booked_types():
+    found = analytics.insights(TYPES, USAGE, HOURS, K)
+    titles = [f["title"] for f in found]
+    assert titles[0].startswith("Study Room is the most booked type (60%")
+    assert titles[1].startswith("Specialist Equipment is the least booked type (10%")
+    assert any("1 of 2 resources were not booked" in t for t in titles)
+    assert any("busiest hour is 14:00–15:00" in t for t in titles)
+    assert any("12% of bookings were not attended" in t for t in titles)
+    assert [f["tone"] for f in found][:2] == ["up", "down"]
+
+
+def test_insights_with_no_data_say_nothing():
+    empty_k = {"total_bookings": 0, "no_show_rate": 0, "left_early": 0, "hours_handed_back": 0}
+    assert analytics.insights([], [], [{"label": "00:00", "value": 0}], empty_k) == []
 
 
 def test_slots_on_groups_a_days_confirmed_slots_by_resource(room, student_id):
@@ -461,3 +486,169 @@ def test_reports_count_check_ins_and_the_time_handed_back(room, student_id):
     assert after["left_early"] == before["left_early"] + 1
     assert after["hours_handed_back"] == round(before["hours_handed_back"] + 0.5, 1)
     assert after["booked_hours"] == round(before["booked_hours"] + 1.5, 1)     # only the time actually used
+
+
+# ---------------- blocks: an admin taking a resource out of use ----------------
+def test_a_block_reserves_the_slot_like_a_booking(room, student_id):
+    assert db.create_booking(room["resource_id"], student_id, TOMORROW, "09:00", "17:00", "Maintenance",
+                             status="blocked") is True
+    assert db.has_clash(room["resource_id"], TOMORROW, "12:00", "13:00") is True
+    assert room["resource_id"] in db.booked_resource_ids(TOMORROW, "12:00", "13:00")
+    # The database's own rule refuses a booking on top of a block.
+    assert db.create_booking(room["resource_id"], student_id, TOMORROW, "12:00", "13:00", "Sneaky") is False
+    slot = db.slots_on(TOMORROW)[room["resource_id"]][0]
+    assert slot["blocked"] is True and slot["purpose"] == "Maintenance"
+    assert [b["purpose"] for b in db.list_blocks() if b["resource_id"] == room["resource_id"]] == ["Maintenance"]
+    # The booking form names it as out of use, not as booked by someone.
+    assert db.blocked_resources(TOMORROW, "12:00", "13:00")[room["resource_id"]] == "Maintenance"
+    assert room["resource_id"] not in db.blocked_resources(TOMORROW, "17:00", "18:00")
+
+
+def test_a_block_is_not_counted_as_demand(room, student_id):
+    usage = lambda: {u["resource_name"]: u["bookings"] for u in analytics.resource_usage(30)}["Pytest Room"]
+    by_type = lambda: {t["label"]: t["value"] for t in analytics.bookings_by_type()}.get("Study Room", 0)
+    before = (usage(), by_type())
+    db.create_booking(room["resource_id"], student_id, date.today().isoformat(), "00:00", "00:30",
+                      "Exam", status="blocked")
+    assert (usage(), by_type()) == before
+
+
+# ---------------- changing a booking, and the activity log ----------------
+def test_update_booking_moves_it_and_frees_the_old_slot(room, student_id):
+    db.create_booking(room["resource_id"], student_id, TOMORROW, "09:00", "10:00", "Before")
+    bid = [b for b in db.list_bookings(upcoming=True) if b["resource_id"] == room["resource_id"]][0]["booking_id"]
+    # Its own slot does not count as taken while it is being edited.
+    assert room["resource_id"] not in db.booked_resource_ids(TOMORROW, "09:00", "10:00", exclude_id=bid)
+    assert db.count_mine_on(student_id, room["resource_id"], TOMORROW, exclude_id=bid) == 0
+    assert db.update_booking(bid, room["resource_id"], TOMORROW, "13:00", "14:00", "After") is True
+    assert db.has_clash(room["resource_id"], TOMORROW, "09:00", "10:00") is False
+    assert db.get_booking(bid)["start_time"] == "13:00" and db.get_booking(bid)["purpose"] == "After"
+
+
+def test_update_booking_refuses_a_taken_slot(room, student_id):
+    db.create_booking(room["resource_id"], student_id, TOMORROW, "09:00", "10:00", "Mine")
+    db.create_booking(room["resource_id"], student_id, TOMORROW, "11:00", "12:00", "Other")
+    first = [b for b in db.list_bookings(upcoming=True) if b["purpose"] == "Mine"][0]["booking_id"]
+    assert db.update_booking(first, room["resource_id"], TOMORROW, "11:30", "12:30", "Mine") is False
+
+
+def test_activity_log_records_and_filters(temp_db, student_id):
+    db.log_activity(student_id, "booking.created", "Pytest Room · test entry")
+    db.log_activity(student_id, "signin.ok", "Signed in as student")
+    mine = db.list_activity(kind="booking", search="Pytest Room")
+    assert mine and mine[0]["details"] == "Pytest Room · test entry" and mine[0]["action"] == "booking.created"
+    assert all(a["action"].startswith("signin") for a in db.list_activity(kind="signin", limit=5))
+
+
+# ---------------- waitlist ----------------
+@pytest.fixture
+def other_id(temp_db, student_id):
+    """A second person (any profile that is not the student)."""
+    row = db._run("SELECT user_id::text AS user_id FROM profiles WHERE user_id::text <> %s LIMIT 1",
+                  (student_id,), fetch="one")
+    if not row:
+        pytest.skip("Needs a second profile. Run db/seed.py first.")
+    return row["user_id"]
+
+
+def test_waitlist_queue_order_and_no_duplicates(room, student_id, other_id):
+    first = db.join_waitlist(room["resource_id"], other_id, TOMORROW, "10:00", "12:00", "Revision")
+    second = db.join_waitlist(room["resource_id"], student_id, TOMORROW, "11:00", "12:00", "")
+    assert first and second
+    assert db.get_wait(first)["position"] == 1 and db.get_wait(second)["position"] == 2
+    # Joining again for an overlapping slot does nothing.
+    assert db.join_waitlist(room["resource_id"], other_id, TOMORROW, "11:00", "11:30") is None
+    assert db.count_waits(other_id) >= 1
+
+
+def test_freed_slot_is_offered_to_the_first_person_then_claimed(room, student_id, other_id):
+    import main
+    db.create_booking(room["resource_id"], student_id, TOMORROW, "10:00", "12:00", "Holding it")
+    held = [b for b in db.list_bookings(upcoming=True) if b["resource_id"] == room["resource_id"]][0]
+    wid = db.join_waitlist(room["resource_id"], other_id, TOMORROW, "10:00", "12:00", "Group work")
+    main._offer_freed(room["resource_id"], TOMORROW)
+    assert db.get_wait(wid)["status"] == "waiting"            # still booked, so nothing to offer
+    db.set_booking_status(held["booking_id"], "cancelled")
+    main._offer_freed(room["resource_id"], TOMORROW)
+    offered = db.get_wait(wid)
+    assert offered["status"] == "offered" and 14 <= offered["minutes_left"] <= 15
+    assert [o["wait_id"] for o in db.offers_for(other_id)] == [wid]
+    # Only one live offer for the same slot at a time.
+    later = db.join_waitlist(room["resource_id"], student_id, TOMORROW, "10:00", "12:00")
+    main._offer_freed(room["resource_id"], TOMORROW)
+    assert db.get_wait(later)["status"] == "waiting"
+
+
+def test_unclaimed_offer_expires_and_passes_on(room, student_id, other_id):
+    import main
+    first = db.join_waitlist(room["resource_id"], other_id, TOMORROW, "10:00", "12:00")
+    second = db.join_waitlist(room["resource_id"], student_id, TOMORROW, "10:00", "12:00")
+    main._offer_freed(room["resource_id"], TOMORROW)          # free from the start: offered to the first
+    assert db.get_wait(first)["status"] == "offered"
+    db._run("UPDATE waitlist SET offer_expires = now() - interval '1 minute' WHERE wait_id = %s", (first,))
+    main._refresh_waitlist()
+    assert db.get_wait(first)["status"] == "expired"
+    assert db.get_wait(second)["status"] == "offered"
+
+
+def test_waitlist_demand_counts_queues(room, student_id):
+    db.join_waitlist(room["resource_id"], student_id, TOMORROW, "10:00", "12:00")
+    assert any(d["label"] == "Pytest Room" and d["value"] == 1 for d in db.waitlist_demand(limit=100))
+
+
+def test_checking_in_early_moves_the_start_and_keeps_the_original(room, student_id):
+    db.create_booking(room["resource_id"], student_id, TOMORROW, "13:00", "14:00", "Early bird")
+    bid = [b for b in db.list_bookings(upcoming=True) if b["purpose"] == "Early bird"][0]["booking_id"]
+    assert db.check_in(bid, "12:48", new_start="12:48") is True
+    b = db.get_booking(bid)
+    assert (b["start_time"], b["booked_start"], b["checked_in"]) == ("12:48", "13:00", "12:48")
+    assert db.has_clash(room["resource_id"], TOMORROW, "12:50", "12:55") is True     # the gap is now taken
+
+
+# ---------------- no-shows ----------------
+def _at(hhmm, day=None):
+    from datetime import datetime as dt
+    d = day or date.today()
+    h, m = hhmm.split(":")
+    return dt(d.year, d.month, d.day, int(h), int(m))
+
+
+def _booking_id(purpose):
+    return [b for b in db.list_bookings(upcoming=None) if b["purpose"] == purpose][0]["booking_id"]
+
+
+def test_nobody_checked_in_after_fifteen_minutes_frees_the_rest(room, student_id):
+    today = date.today().isoformat()
+    db.create_booking(room["resource_id"], student_id, today, "10:00", "12:00", "Missed it")
+    assert db.release_no_shows(now=_at("10:14")) == []                     # still within 15 minutes
+    released = [r for r in db.release_no_shows(now=_at("10:16")) if r["resource_id"] == room["resource_id"]]
+    assert len(released) == 1 and released[0]["end_time"] == "10:16" and released[0]["booked_until"] == "12:00"
+    b = db.get_booking(_booking_id("Missed it"))
+    assert (b["status"], b["end_time"], b["booked_end"]) == ("no_show", "10:16", "12:00")
+    assert db.has_clash(room["resource_id"], today, "10:30", "12:00") is False     # free for someone else
+
+
+def test_a_checked_in_booking_is_never_released(room, student_id):
+    today = date.today().isoformat()
+    db.create_booking(room["resource_id"], student_id, today, "10:00", "12:00", "Here on time")
+    db.check_in(_booking_id("Here on time"), "10:05")
+    db.release_no_shows(now=_at("11:00"))
+    assert db.get_booking(_booking_id("Here on time"))["status"] == "confirmed"
+
+
+def test_a_finished_booking_nobody_came_to_keeps_its_times(room, student_id):
+    today = date.today().isoformat()
+    db.create_booking(room["resource_id"], student_id, today, "09:00", "10:00", "Never came")
+    db.release_no_shows(now=_at("11:00"))
+    b = db.get_booking(_booking_id("Never came"))
+    assert (b["status"], b["end_time"], b["booked_end"]) == ("no_show", "10:00", None)
+
+
+def test_admin_can_mark_a_started_booking_as_a_no_show(room, student_id):
+    today = date.today().isoformat()
+    db.create_booking(room["resource_id"], student_id, today, "10:00", "12:00", "Marked by hand")
+    bid = _booking_id("Marked by hand")
+    assert db.mark_no_show(bid, now=_at("09:59")) is None                  # has not started yet
+    row = db.mark_no_show(bid, now=_at("10:05"))
+    assert row and row["end_time"] == "10:05" and row["resource_name"] == "Pytest Room"
+    assert db.mark_no_show(bid, now=_at("10:06")) is None                  # only once

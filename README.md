@@ -8,27 +8,136 @@ sessions and group-work spaces). Built with Python, FastHTML and a Supabase
 ## Features
 
 - **Sign in** with a university account (Supabase Auth). Each account is a
-  student or a member of staff.
+  student, a member of staff or an admin:
+
+  | | Student | Staff | Admin |
+  |---|---|---|---|
+  | Book, change, cancel, check in/out of **own** bookings | ✓ | ✓ | |
+  | See who booked a slot, today's schedule | | ✓ | ✓ |
+  | Cancel or complete **anyone's** booking | | | ✓ |
+  | Approve or decline requests | | | ✓ |
+  | Add, edit or delete resources | | | ✓ |
+  | Reports and analytics | | | ✓ |
+  | Block a resource (maintenance, exams, events) | | | ✓ |
+
+  Staff used to have all of these rights; the stakeholder flagged that as a
+  fairness risk, so they now sit with a separate admin role. Admins oversee
+  bookings rather than make them, so they are never competing with students.
+- **Block a resource** (admin) — take a resource out of use for maintenance,
+  an exam, timetabled teaching or a university event. Nobody can book it then;
+  everyone sees "Unavailable: Maintenance" (or the reason given), and blocks
+  are left out of the analytics, because they are not demand.
 - **Profile menu** — account details, change password, sign out.
 - **Dashboard** — your upcoming bookings and the most in-demand resources.
-  Staff also see what is in use right now, today's schedule, requests
-  awaiting approval, bookings per week and the busiest times of day.
-- **Resources** — browse and filter; staff can add, edit and delete.
+  Staff also see today's schedule. Admins also see what is in use right now,
+  requests awaiting approval, bookings per week and the busiest times of day.
+- **Resources** — browse and filter, with each resource's department and
+  booking rules; admins can add, edit and delete.
 - **Bookings** — pick a date and time, then choose from cards that show which
   resources are free for that slot. Clash detection, past-date and past-time
-  prevention. Students see and cancel their own bookings; staff see everyone's
-  and can mark them completed or cancelled.
-- **One resource at a time** — a student who already holds a resource can ask
-  for a second one at the same time, but it is a request that staff approve or
-  decline. A request does not reserve the slot.
-- **Check in and out** — check in when you arrive (from 10 minutes before the
-  start) and out when you leave. Leaving early ends the booking there and
-  frees the rest of the slot for someone else. Staff see who has arrived.
-- **Availability** — free and booked slots per resource for any date. Only
-  staff see who made a booking.
-- **Reports** (staff) — KPIs, bookings per week (past and upcoming), busiest
-  times of day (by period, weekdays or weekends), bookings by resource type and
-  by building. Click any bar for a full breakdown; browse any week or month.
+  prevention. Students see their own bookings; staff and admins see everyone's.
+- **Rules for each kind of resource** (`TYPE_RULES` in `validation.py`):
+
+  | Type | Open | Longest booking | Per person, per resource, per day |
+  |---|---|---|---|
+  | Study Room | 24 hours | 4 hours | 2 |
+  | Group-Work Space | 24 hours | 3 hours | 2 |
+  | Computer Lab | 08:00–22:00 | 2 hours | 1 |
+  | Specialist Equipment | 09:00–21:00 | 2 hours | 1 |
+  | Academic Support Session | 09:00–17:00 | 1 hour | 1 |
+
+  | Lecture Hall (staff only) | 08:00–21:00 | 4 hours | 2 |
+  | Classroom (staff only) | 08:00–21:00 | 4 hours | 3 |
+
+- **Teaching spaces for staff** — lecture halls and classrooms are booked only
+  by staff, for lectures and classes: up to 4 hours, up to 12 weeks ahead, with
+  a **class size** checked against the room's capacity. Students do not see them
+  on the booking form, so a lecturer never competes with a student for a lecture
+  hall. A teaching space in the lecturer's own department is confirmed
+  instantly; another department's becomes a request, as for everyone. Shared
+  spaces (study rooms, labs, equipment) keep the same rules for everyone, and
+  staff still cannot change anyone else's booking.
+
+  The booking form greys out resources that are closed at the chosen time or
+  whose limit the slot would break.
+- **Requests that an admin approves** — a booking becomes a request (it does
+  not reserve the slot) when the person already holds another resource at that
+  time, or when the resource belongs to another department (e.g. a Business
+  School student asking for a Computer Science AI lab). Library resources are
+  open to every department. A request must give a reason in Purpose.
+- **Check in and out** — check in when you arrive and out when you leave.
+  You can check in **up to 15 minutes early, if the room is free** until your
+  booking starts; your booking then starts from your arrival, so nobody else can
+  book those minutes (the original start is kept for reporting). If someone is
+  still using the room, check-in opens at your start time. Leaving early ends
+  the booking there and frees the rest of the slot for someone else.
+- **No-shows released automatically** — if nobody checks in within 15 minutes
+  of a booking's start, it becomes a **no-show** and the rest of the slot is
+  freed (and offered to the waitlist), so a booked-but-empty room is used by
+  someone else. This runs every minute in the background (and when pages
+  load), is recorded in the activity log as done by the system, and only
+  affects today's bookings. Admins can also **Mark no-show** by hand once a
+  booking has started.
+- **Room check-in codes** — each resource has a **room display** page (Resources →
+  Display, staff and admins only) for a tablet or screen by the door. It shows a
+  4-digit code that changes every 20 seconds. To check in, a person types the
+  code they can see in the room, which shows they are really there rather than
+  checking in from home. Codes are worked out from a secret (`CHECKIN_SECRET` in
+  `.env`, falling back to `SESSION_SECRET`) like an authenticator app, so none
+  are stored; the previous code is also accepted while someone is typing. Five
+  wrong codes lock check-in for that booking for five minutes, and wrong codes
+  are recorded in the activity log. An admin at the desk can check someone in
+  without a code.
+  **Demo mode** (`DEMO_ROOM_SCREEN`, on unless set to `0` in `.env`): the
+  check-in page also shows a live copy of the room's screen next to the code
+  box, so a whole check-in can be shown in one window in a presentation. Turn
+  it off for real use, where the code is only on the screen by the room. Leaving early ends the booking there and
+  frees the rest of the slot for someone else.
+- **Menu** — grouped into drop-downs: Dashboard · Book (Find a space,
+  Availability, Resources) · Bookings · Manage (admin: Requests, Blocked times,
+  Activity log) · Reports (admin).
+- **Find a space** — search by date, time, number of people, type, preferred
+  building and step-free access. Lists what is free, open and big enough,
+  smallest-that-fits first, and says why the rest were left out.
+- **Change a booking** — move your booking to another time or resource
+  instead of cancelling and rebooking. The same rules apply; if the change now
+  needs approval (another department, or a second resource at once) it becomes
+  a request again. Admins can change anyone's booking.
+- **Availability: Day and Week** — the day list as before, or a compact week
+  calendar (08:00–20:00, or the chosen resource's opening hours; "All 24
+  hours" shows the rest, and all-day blocks sit in a strip above the grid).
+  Click a booking for its details: students see their own in full and other
+  people's only as "Booked"; staff see who booked; admins can approve,
+  decline, cancel, change, complete or remove a block from the panel. Click
+  an empty slot to start a booking (or, for an admin, a block) there.
+  The dashboard shows **My week** for students and staff.
+- **Waitlist** — when a slot you want is booked, join the queue for it (from
+  the booking form, or a booking's panel on the week view). If it frees up (a
+  cancellation, an early check-out, a removed block or a moved booking), the
+  first person waiting is offered it on their dashboard and has 15 minutes to
+  claim it; otherwise it passes to the next. Up to 3 places at once; the same
+  rules apply as for booking. Admins see everyone waiting and the most-wanted
+  resources (evidence of unmet demand).
+- **Requests** (admin) — every booking waiting for a decision, why it needs
+  one, filters by reason, and the most recent decisions.
+- **Activity log** (admin) — who did what and when: bookings made, changed,
+  cancelled, approved or declined, check-ins, blocks, resource changes and
+  sign-ins, with filters and search.
+- **Look** — a "Soft Bauhaus" theme by default (cream, red, blue, yellow, and
+  a shape for every status); "Classic look" in the profile menu switches back.
+- **Dark mode** — the sun/moon button in the header switches between light and
+  dark, in either look. Until someone chooses, it follows the device's setting;
+  the choice is remembered in that browser.
+- **Availability** — free and booked slots per resource for any date, within
+  each resource's opening hours. Only staff and admins see who made a booking.
+- **Reports** (admin) — "What the data says": plain-language findings on the
+  most and least booked types, resources nobody booked, the busiest hour and
+  no-shows, to guide where to invest. Then KPIs, bookings per week, busiest
+  times of day (last 7 days by default), bookings by resource type and by
+  building. Click any bar for a full breakdown; browse any week or month.
+- **Fast sign-in** — the database and sign-in connections are kept open and
+  checked every minute in the background, so signing in does not wait for
+  Supabase to reconnect.
 
 ## Project structure
 
@@ -45,7 +154,7 @@ campus-resource-booking/
 │   └── seed.py       # Demo accounts, resources and bookings
 ├── tests/
 │   ├── test_validation.py     # Input and password rules
-│   ├── test_access.py         # Sign-in and student/staff permissions
+│   ├── test_access.py         # Sign-in and student/staff/admin permissions
 │   └── test_booking_rules.py  # SQL rules: CRUD, clashes, analytics
 ├── .env.example      # Template for local settings
 └── requirements.txt
@@ -101,12 +210,13 @@ pytest -v
 
 ## Demo accounts
 
-Created by `db/seed.py`. Both use the `DEMO_PASSWORD` set in `.env`.
+Created by `db/seed.py`. All use the `DEMO_PASSWORD` set in `.env`.
 
 | Email                 | Role    |
 |-----------------------|---------|
 | student@example.com   | Student |
 | staff@example.com     | Staff   |
+| admin@example.com     | Admin   |
 
 ## Design notes
 
@@ -118,8 +228,8 @@ Created by `db/seed.py`. Both use the `DEMO_PASSWORD` set in `.env`.
   reporting; it is set to Inactive instead.
 - Every table has row-level security switched on with no public policies, so
   the data can only be reached through this application's server.
-- The campus is open 24 hours a day, every day (`OPEN_HOUR` and `CLOSE_HOUR` in
-  `db.py`). A booking sits within one day: it can end at 24:00 (midnight) but
+- Opening hours depend on the resource type (see above); `OPEN_HOUR` and
+  `CLOSE_HOUR` in `db.py` are the outer limits (0–24). A booking sits within one day: it can end at 24:00 (midnight) but
   cannot run past it, so an overnight stay is two bookings.
 - The date and time pickers and the profile menu use a small amount of
   JavaScript; without it the browser's built-in controls are used.

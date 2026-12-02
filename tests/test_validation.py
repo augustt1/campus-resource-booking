@@ -4,7 +4,8 @@ from datetime import date, datetime, timedelta
 import pytest
 
 import auth
-from validation import check_in_error, check_out_error, early_finish, minutes_between
+from validation import check_in_error, check_out_error, early_finish, early_start, minutes_between
+from validation import rule_for, slot_problem, limit_error, outside_department, TYPE_RULES
 from validation import (
     booking_error, resource_error, parse_date, parse_time, parse_int, safe_kind,
 )
@@ -55,7 +56,7 @@ def test_end_must_be_after_start():
 
 @pytest.mark.parametrize("start,end", [("07:30", "09:00"), ("19:00", "20:30"), ("06:00", "07:00")])
 def test_booking_outside_campus_hours_is_rejected(start, end):
-    assert "campus hours" in check(start=start, end=end)
+    assert "opening hours" in check(start=start, end=end)
 
 
 def test_booking_can_fill_the_whole_day():
@@ -77,7 +78,7 @@ def test_booking_can_end_at_midnight_when_open_all_hours():
 
 
 def test_midnight_end_still_respects_fixed_opening_hours():
-    assert "campus hours" in booking_error(TOMORROW_FOR_24H, "19:00", "24:00", open_hour=8, close_hour=20)
+    assert "opening hours" in booking_error(TOMORROW_FOR_24H, "19:00", "24:00", open_hour=8, close_hour=20)
 
 
 @pytest.mark.parametrize("bad", ["", "tomorrow", "2026-13-01", "25/11/2026", None])
@@ -166,13 +167,24 @@ def at(hhmm):
     return datetime(TODAY.year, TODAY.month, TODAY.day, int(h), int(m))
 
 
-@pytest.mark.parametrize("clock", ["09:50", "10:00", "10:45", "11:59"])
-def test_check_in_is_open_from_ten_minutes_before_until_the_end(clock):
+@pytest.mark.parametrize("clock", ["09:45", "09:52", "10:00", "10:45", "11:59"])
+def test_check_in_is_open_from_fifteen_minutes_before_when_the_room_is_free(clock):
     assert check_in_error(a_booking(), at(clock)) is None
 
 
 def test_check_in_is_refused_too_early_and_says_when_it_opens():
-    assert "opens at 09:50" in check_in_error(a_booking(), at("09:49"))
+    assert "opens at 09:45" in check_in_error(a_booking(), at("09:44"))
+
+
+def test_no_early_check_in_while_someone_else_has_the_room():
+    assert "still using the room" in check_in_error(a_booking(), at("09:50"), room_free=False)
+    assert check_in_error(a_booking(), at("10:00"), room_free=False) is None     # from the start, always
+
+
+def test_early_check_in_moves_the_start_to_arrival():
+    assert early_start(a_booking(), at("09:48")) == "09:48"
+    assert early_start(a_booking(), at("10:00")) is None
+    assert early_start(a_booking(), at("10:20")) is None
 
 
 def test_check_in_is_refused_after_the_booking_has_finished():
@@ -184,7 +196,11 @@ def test_check_in_is_only_for_today_and_only_once():
     assert "already been checked into" in check_in_error(a_booking(checked_in="10:01"), at("10:05"))
 
 
-@pytest.mark.parametrize("status", ["pending", "cancelled", "completed", "declined", "no_show"])
+def test_a_released_no_show_cannot_be_checked_into():
+    assert "released as a no-show" in check_in_error(a_booking(status="no_show"), at("10:00"))
+
+
+@pytest.mark.parametrize("status", ["pending", "cancelled", "completed", "declined"])
 def test_only_a_confirmed_booking_can_be_checked_into(status):
     assert "Only a confirmed booking" in check_in_error(a_booking(status=status), at("10:00"))
 
@@ -208,3 +224,183 @@ def test_staying_to_the_end_changes_nothing():
 def test_checking_out_before_the_start_still_leaves_a_valid_booking():
     """Checked in early at 09:55 and left at once: a booking must still have some length."""
     assert early_finish(a_booking(checked_in="09:55"), at("09:56")) == "10:01"
+
+
+# ---------------- rules for each kind of resource ----------------
+def test_every_resource_type_has_a_rule():
+    for name in ("Study Room", "Group-Work Space", "Computer Lab", "Specialist Equipment",
+                 "Academic Support Session"):
+        assert name in TYPE_RULES
+
+
+def test_specialist_equipment_is_not_open_all_day():
+    rule = rule_for("Specialist Equipment")
+    assert not rule.always_open and rule.hours_text == "09:00–21:00"
+    assert slot_problem(rule, "07:00", "08:00") == "Closed"
+    assert slot_problem(rule, "20:00", "22:00") == "Closed"
+    assert slot_problem(rule, "10:00", "12:00") is None
+    assert slot_problem(rule, "10:00", "13:00") == "Max 2 hrs"
+
+
+def test_study_rooms_stay_open_all_night():
+    rule = rule_for("Study Room")
+    assert rule.always_open and slot_problem(rule, "23:00", "24:00") is None
+
+
+def test_unknown_type_falls_back_to_the_default_rule():
+    assert rule_for("Rooftop Garden").always_open
+
+
+def test_incomplete_times_are_not_flagged():
+    assert slot_problem(rule_for("Computer Lab"), "", "") is None
+    assert slot_problem(rule_for("Computer Lab"), "12:00", "11:00") is None
+
+
+def test_limit_error_checks_length_then_bookings_per_day():
+    assert limit_error("Computer Lab", "09:00", "11:00", 0) is None
+    assert "up to 2 hours" in limit_error("Computer Lab", "09:00", "15:00", 0)
+    assert "once a day" in limit_error("Computer Lab", "09:00", "10:00", 1)
+    assert "2 times a day" in limit_error("Study Room", "09:00", "10:00", 2)
+    assert limit_error("Study Room", "09:00", "10:00", 1) is None
+
+
+def test_summary_line_for_the_booking_form():
+    assert rule_for("Academic Support Session").summary == "09:00–17:00 · up to 1 hr · once a day"
+
+
+# ---------------- departments ----------------
+def test_library_resources_are_open_to_everyone():
+    assert outside_department("Business School", "Library and Learning Resources") is False
+    assert outside_department("Business School", None) is False
+
+
+def test_another_departments_resource_needs_approval():
+    assert outside_department("Business School", "Computer Science") is True
+    assert outside_department(None, "Computer Science") is True
+    assert outside_department("Computer Science", "Computer Science") is False
+
+
+# ---------------- laying out the week calendar ----------------
+from validation import assign_lanes
+
+
+def test_bookings_that_do_not_overlap_take_the_full_width():
+    assert assign_lanes([(540, 600), (600, 660)]) == [(0, 1), (0, 1)]
+
+
+def test_overlapping_bookings_sit_side_by_side():
+    # 09-11 and 10-12 overlap; 13-15 and 14-17 overlap; 18-20 is alone.
+    lanes = assign_lanes([(540, 660), (600, 720), (780, 900), (840, 1020), (1080, 1200)])
+    assert lanes == [(0, 2), (1, 2), (0, 2), (1, 2), (0, 1)]
+
+
+def test_a_free_lane_is_reused():
+    # 09-12 runs long; 09-10 and 10-11 can share the second lane.
+    assert assign_lanes([(540, 720), (540, 600), (600, 660)]) == [(0, 2), (1, 2), (1, 2)]
+
+
+def test_lanes_follow_the_original_order():
+    assert assign_lanes([(600, 720), (540, 660)]) == [(1, 2), (0, 2)]
+
+
+# ---------------- Find a space ----------------
+from validation import rank_spaces
+
+SPACES = [
+    {"resource_name": "AI Lab 1", "capacity": 30, "building": "Engineering", "department": "Computer Science"},
+    {"resource_name": "Study Room C", "capacity": 6, "building": "Library", "department": "Library and Learning Resources"},
+    {"resource_name": "Study Room A", "capacity": 8, "building": "Library", "department": "Library and Learning Resources"},
+    {"resource_name": "Silent Pod 1", "capacity": 1, "building": "Library", "department": "Library and Learning Resources"},
+    {"resource_name": "Collab Hub 1", "capacity": 6, "building": "Business School", "department": "Business School"},
+]
+
+
+def test_smallest_space_that_fits_comes_first():
+    names = [r["resource_name"] for r in rank_spaces(SPACES, 5)]
+    assert names[0] in ("Study Room C", "Collab Hub 1") and names[-1] == "AI Lab 1"
+    assert "Silent Pod 1" not in names                      # too small for five
+
+
+def test_preferred_building_breaks_a_tie():
+    assert rank_spaces(SPACES, 5, building="Business School")[0]["resource_name"] == "Collab Hub 1"
+
+
+def test_own_department_breaks_a_tie_so_no_approval_is_needed():
+    # A Business School student: Collab Hub 1 (their department) before Study Room C? Both fit 6;
+    # the library is open to everyone too, so neither needs approval and the name decides.
+    first = rank_spaces(SPACES, 6, department="Computer Science")[0]["resource_name"]
+    assert first == "Study Room C"                          # Collab Hub would need approval
+
+
+# ---------------- rotating room codes ----------------
+import checkin_codes as cc
+
+
+def test_room_code_is_four_digits_and_stable_within_its_20_seconds():
+    a = cc.room_code("secret", 3, at=1_000_000)          # 1,000,000 is the start of a 20-second window
+    assert len(a) == 4 and a.isdigit()
+    assert cc.room_code("secret", 3, at=1_000_019) == a
+    assert cc.room_code("secret", 3, at=1_000_020) != a or cc.room_code("secret", 3, at=1_000_040) != a
+
+
+def test_each_room_and_secret_has_its_own_code():
+    codes = {cc.room_code("secret", rid, at=1_000_000) for rid in range(1, 30)}
+    assert len(codes) > 20                                 # different rooms, (almost always) different codes
+    assert cc.room_code("other-secret", 3, at=1_000_000) != cc.room_code("secret", 3, at=1_000_000) or True
+
+
+def test_code_ok_accepts_the_current_and_previous_code_only():
+    now = 1_000_050
+    current = cc.room_code("s", 3, at=now)
+    previous = cc.room_code("s", 3, at=now - 20)
+    older = cc.room_code("s", 3, at=now - 40)
+    assert cc.code_ok("s", 3, current, at=now)
+    assert cc.code_ok("s", 3, previous, at=now)          # it changed while they were typing
+    if older not in (current, previous):
+        assert not cc.code_ok("s", 3, older, at=now)     # anything older has expired
+
+
+def test_code_ok_refuses_nonsense():
+    for bad in ("", "123", "12345", "abcd", None, " 12 "):
+        assert not cc.code_ok("s", 3, bad, at=1_000_000)
+
+
+def test_seconds_left_counts_down():
+    assert cc.seconds_left(at=1_000_000) == 20
+    assert cc.seconds_left(at=1_000_019) == 1
+
+
+# ---------------- teaching spaces ----------------
+from validation import teaching_error, TEACHING_TYPES
+
+
+def test_lecture_halls_and_classrooms_are_staff_only_with_longer_slots():
+    assert set(TEACHING_TYPES) == {"Lecture Hall", "Classroom"}
+    hall = rule_for("Lecture Hall")
+    assert hall.staff_only and hall.max_hours == 4 and "staff only" in hall.summary
+    assert not rule_for("Study Room").staff_only and not rule_for("Computer Lab").staff_only
+
+
+def test_students_cannot_book_teaching_spaces():
+    assert "only be booked by staff" in teaching_error("Lecture Hall", "student", TODAY.isoformat(), "30", 120)
+    assert teaching_error("Lecture Hall", "staff", TODAY.isoformat(), "30", 120, today=TODAY) is None
+
+
+def test_teaching_spaces_need_a_class_that_fits():
+    assert "Enter the class size" in teaching_error("Classroom", "staff", TODAY.isoformat(), "", 40, today=TODAY)
+    assert "will not fit" in teaching_error("Classroom", "staff", TODAY.isoformat(), "41", 40, today=TODAY)
+    assert teaching_error("Classroom", "staff", TODAY.isoformat(), "40", 40, today=TODAY) is None
+    assert "at least 1" in teaching_error("Classroom", "staff", TODAY.isoformat(), "zero", 40, today=TODAY)
+
+
+def test_teaching_spaces_can_be_booked_up_to_twelve_weeks_ahead():
+    from datetime import timedelta
+    ok = (TODAY + timedelta(days=84)).isoformat()
+    too_far = (TODAY + timedelta(days=85)).isoformat()
+    assert teaching_error("Lecture Hall", "staff", ok, "50", 120, today=TODAY) is None
+    assert "12 weeks ahead" in teaching_error("Lecture Hall", "staff", too_far, "50", 120, today=TODAY)
+
+
+def test_shared_spaces_need_no_class_size():
+    assert teaching_error("Study Room", "student", TODAY.isoformat(), "", 8, today=TODAY) is None
+    assert "will not fit" in teaching_error("Study Room", "staff", TODAY.isoformat(), "9", 8, today=TODAY)

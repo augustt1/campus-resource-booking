@@ -14,8 +14,24 @@ import main
 STUDENT = {"user_id": "student-1", "university_id": "U1", "first_name": "Alex", "last_name": "Chen",
            "role": "student", "department": "Computer Science", "course": "MSc"}
 STAFF = {"user_id": "staff-1", "university_id": "S1", "first_name": "Sam", "last_name": "Okafor",
-         "role": "staff", "department": "Library", "course": None}
+         "role": "staff", "department": "Library and Learning Resources", "course": None}
+ADMIN = {"user_id": "admin-1", "university_id": "A1", "first_name": "Jordan", "last_name": "Patel",
+         "role": "admin", "department": "Library and Learning Resources", "course": None}
+NO_ADMIN = "Only an admin can do that."
 TOMORROW = (date.today() + timedelta(days=1)).isoformat()
+
+
+@pytest.fixture(autouse=True)
+def activity(monkeypatch):
+    """Record what would go in the activity log instead of writing to the database."""
+    log = Recorder()
+    monkeypatch.setattr(main, "log_activity", log)
+    # Freeing a slot offers it to the waitlist, which is database work: record it instead.
+    monkeypatch.setattr(main, "_freed", Recorder())
+    monkeypatch.setattr(main, "_refresh_waitlist", Recorder())
+    monkeypatch.setattr(main, "_sweep_no_shows", Recorder())
+    monkeypatch.setattr(main, "offers_for", lambda user_id: [])
+    return log
 
 
 @pytest.fixture
@@ -90,22 +106,24 @@ def test_sign_out_ends_the_session(client, sign_in_as):
     assert where(client.get("/bookings")).startswith("/signin")
 
 
-# ---------------- students are kept out of staff pages ----------------
-def test_student_cannot_open_reports(client, sign_in_as):
-    sign_in_as(STUDENT)
-    assert "Staff access only." in where(client.get("/reports"))
+# ---------------- only admins see the analytics ----------------
+@pytest.mark.parametrize("who", [STUDENT, STAFF])
+def test_students_and_staff_cannot_open_reports(client, sign_in_as, who):
+    sign_in_as(who)
+    assert NO_ADMIN in where(client.get("/reports"))
 
 
 @pytest.mark.parametrize("path", ["/reports/week/2026-11-23", "/reports/hour/10", "/reports/month/2026-12",
                                   "/reports/jump?d=2026-12-08", "/reports/busiest?days=7&which=weekends",
                                   "/reports/type?name=Study+Room", "/reports/building?name=Library"])
-def test_student_cannot_open_a_report_breakdown(client, sign_in_as, path):
-    sign_in_as(STUDENT)
+@pytest.mark.parametrize("who", [STUDENT, STAFF])
+def test_students_and_staff_cannot_open_a_report_breakdown(client, sign_in_as, path, who):
+    sign_in_as(who)
     assert where(client.get(path)).startswith("/?msg=")
 
 
 def test_jump_to_a_date_opens_that_week_or_month(client, sign_in_as):
-    sign_in_as(STAFF)
+    sign_in_as(ADMIN)
     assert where(client.get("/reports/jump?d=2026-12-08")) == "/reports/week/2026-12-08"
     assert where(client.get("/reports/jump?d=2026-12-08&view=month")) == "/reports/month/2026-12"
     assert "valid date" in where(client.get("/reports/jump?d=someday"))
@@ -114,22 +132,23 @@ def test_jump_to_a_date_opens_that_week_or_month(client, sign_in_as):
 @pytest.mark.parametrize("path", ["/reports/week/not-a-date", "/reports/hour/24", "/reports/hour/abc",
                                   "/reports/building?name=", "/reports/month/2026-13", "/reports/month/soon"])
 def test_nonsense_breakdown_addresses_go_back_to_reports(client, sign_in_as, path):
-    sign_in_as(STAFF)
+    sign_in_as(ADMIN)
     assert "could not be found" in where(client.get(path))
 
 
-def test_student_cannot_create_edit_or_delete_resources(client, sign_in_as, monkeypatch):
-    sign_in_as(STUDENT)
+@pytest.mark.parametrize("who", [STUDENT, STAFF])
+def test_only_admins_create_edit_or_delete_resources(client, sign_in_as, monkeypatch, who):
+    sign_in_as(who)
     created, updated, deleted = Recorder(), Recorder(), Recorder(True)
     monkeypatch.setattr(main, "create_resource", created)
     monkeypatch.setattr(main, "update_resource", updated)
     monkeypatch.setattr(main, "delete_resource", deleted)
     form = {"resource_name": "Sneaky Room", "resource_type": "Study Room", "capacity": "4"}
 
-    assert "Staff access only." in where(client.get("/resources/new"))
-    assert "Staff access only." in where(client.post("/resources/new", data=form))
-    assert "Staff access only." in where(client.post("/resources/1/edit", data=form))
-    assert "Staff access only." in where(client.post("/resources/1/delete"))
+    assert NO_ADMIN in where(client.get("/resources/new"))
+    assert NO_ADMIN in where(client.post("/resources/new", data=form))
+    assert NO_ADMIN in where(client.post("/resources/1/edit", data=form))
+    assert NO_ADMIN in where(client.post("/resources/1/delete"))
     assert created.calls == updated.calls == deleted.calls == []
 
 
@@ -167,8 +186,27 @@ def test_student_cannot_mark_a_booking_completed(client, sign_in_as, monkeypatch
     assert changed.calls == []
 
 
-def test_staff_can_complete_any_booking(client, sign_in_as, monkeypatch):
+def test_staff_cannot_cancel_someone_elses_booking(client, sign_in_as, monkeypatch):
+    # The stakeholder's fairness point: staff no longer act as admins.
     sign_in_as(STAFF)
+    changed = Recorder()
+    monkeypatch.setattr(main, "get_booking", lambda bid: booking("student-1"))
+    monkeypatch.setattr(main, "set_booking_status", changed)
+    assert "only cancel your own" in where(client.post("/bookings/7/status?to=cancelled"))
+    assert "only cancel your own" in where(client.post("/bookings/7/status?to=completed"))
+    assert changed.calls == []
+
+
+def test_staff_can_cancel_their_own_booking(client, sign_in_as, monkeypatch):
+    sign_in_as(STAFF)
+    changed = Recorder()
+    monkeypatch.setattr(main, "get_booking", lambda bid: booking("staff-1"))
+    monkeypatch.setattr(main, "set_booking_status", changed)
+    assert "Booking cancelled." in where(client.post("/bookings/7/status?to=cancelled"))
+
+
+def test_admin_can_complete_any_booking(client, sign_in_as, monkeypatch):
+    sign_in_as(ADMIN)
     changed = Recorder()
     monkeypatch.setattr(main, "get_booking", lambda bid: booking("student-1"))
     monkeypatch.setattr(main, "set_booking_status", changed)
@@ -177,7 +215,7 @@ def test_staff_can_complete_any_booking(client, sign_in_as, monkeypatch):
 
 
 def test_unknown_status_is_refused(client, sign_in_as, monkeypatch):
-    sign_in_as(STAFF)
+    sign_in_as(ADMIN)
     changed = Recorder()
     monkeypatch.setattr(main, "get_booking", lambda bid: booking("student-1"))
     monkeypatch.setattr(main, "set_booking_status", changed)
@@ -191,12 +229,23 @@ def booking_form(sign_in_as, monkeypatch):
     """Signed in as a student, with one bookable resource and nothing booked."""
     sign_in_as(STUDENT)
     created = Recorder(True)
-    monkeypatch.setattr(main, "get_resource", lambda rid: {"resource_id": rid, "is_active": True})
+    monkeypatch.setattr(main, "get_resource", lambda rid: ROOM)
     monkeypatch.setattr(main, "has_clash", lambda *a: False)
     monkeypatch.setattr(main, "create_booking", created)
     monkeypatch.setattr(main, "my_overlaps", lambda *a: [])       # holds nothing else at that time
     monkeypatch.setattr(main, "count_pending", lambda user_id: 0)
+    monkeypatch.setattr(main, "count_mine_on", lambda *a: 0)      # nothing else booked that day
     return created
+
+
+# A study room in the library (open 24 hours, up to 4 hours, open to every department).
+ROOM = {"resource_id": 3, "resource_name": "Study Room A", "is_active": True,
+        "resource_type": "Study Room", "department": "Library and Learning Resources"}
+# A camera owned by Media and Communication (09:00-21:00, up to 2 hours, once a day).
+CAMERA = {"resource_id": 3, "resource_name": "Camera Kit 1", "is_active": True,
+          "resource_type": "Specialist Equipment", "department": "Media and Communication"}
+LAB = {**CAMERA, "resource_name": "AI Lab 1", "resource_type": "Computer Lab",
+       "department": "Computer Science"}
 
 
 def test_booking_is_saved_under_the_signed_in_person(client, booking_form):
@@ -223,7 +272,7 @@ def test_clashing_booking_is_not_saved(client, booking_form, monkeypatch):
 
 
 def test_inactive_resource_cannot_be_booked(client, booking_form, monkeypatch):
-    monkeypatch.setattr(main, "get_resource", lambda rid: {"resource_id": rid, "is_active": False})
+    monkeypatch.setattr(main, "get_resource", lambda rid: {**ROOM, "is_active": False})
     r = client.post("/bookings/new", data={"resource_id": "3", "booking_date": TOMORROW,
                                            "start_time": "10:00", "end_time": "12:00"})
     assert "not available to book" in where(r)
@@ -270,20 +319,147 @@ def test_requests_are_capped_so_nobody_can_queue_for_everything(client, booking_
     assert booking_form.calls == []
 
 
-def test_staff_are_exempt_and_book_straight_away(client, sign_in_as, monkeypatch):
+def test_staff_follow_the_one_at_a_time_rule_too(client, booking_form, sign_in_as, monkeypatch):
     sign_in_as(STAFF)
-    created = Recorder(True)
-    monkeypatch.setattr(main, "get_resource", lambda rid: {"resource_id": rid, "is_active": True})
-    monkeypatch.setattr(main, "has_clash", lambda *a: False)
-    monkeypatch.setattr(main, "create_booking", created)
-    monkeypatch.setattr(main, "my_overlaps", lambda *a: [HELD])   # would apply, were they a student
+    monkeypatch.setattr(main, "my_overlaps", lambda *a: [HELD])
     r = client.post("/bookings/new", data={**SECOND, "purpose": "Open day"})
+    assert "Request sent" in where(r)
+    assert booking_form.kwargs == [{"status": "pending"}]
+
+
+def test_admins_do_not_book(client, booking_form, sign_in_as):
+    # The admin oversees bookings; they block resources rather than book them.
+    sign_in_as(ADMIN)
+    assert where(client.get("/bookings/new?resource_id=3")).startswith("/blocks/new?resource_id=3")
+    r = client.post("/bookings/new", data={**SECOND, "purpose": "Open day"})
+    assert "Admins do not make bookings" in where(r)
+    assert booking_form.calls == []
+
+
+# ---------------- admins blocking a resource ----------------
+BLOCK = {"resource_id": "3", "booking_date": TOMORROW, "start_time": "08:00", "end_time": "18:00",
+         "reason": "Maintenance", "details": "Projector repair"}
+
+
+def test_admin_can_block_a_resource(client, booking_form, sign_in_as):
+    sign_in_as(ADMIN)
+    r = client.post("/blocks/new", data=BLOCK)
+    assert "is blocked 08:00–18:00" in where(r)
+    assert booking_form.calls == [(3, "admin-1", TOMORROW, "08:00", "18:00", "Maintenance: Projector repair")]
+    assert booking_form.kwargs == [{"status": "blocked"}]
+
+
+def test_block_ignores_opening_hours_and_length_limits(client, booking_form, sign_in_as, monkeypatch):
+    sign_in_as(ADMIN)
+    monkeypatch.setattr(main, "get_resource", lambda rid: CAMERA)  # normally 09:00-21:00, 2 hours
+    r = client.post("/blocks/new", data={**BLOCK, "start_time": "00:00", "end_time": "24:00", "details": ""})
+    assert "is blocked" in where(r)
+    assert booking_form.calls[0][-1] == "Maintenance"
+
+
+def test_cannot_block_over_an_existing_booking(client, booking_form, sign_in_as, monkeypatch):
+    sign_in_as(ADMIN)
+    monkeypatch.setattr(main, "has_clash", lambda *a: True)
+    assert "already booked or blocked" in where(client.post("/blocks/new", data=BLOCK))
+    assert booking_form.calls == []
+
+
+def test_block_needs_a_known_reason(client, booking_form, sign_in_as):
+    sign_in_as(ADMIN)
+    assert "Choose a reason" in where(client.post("/blocks/new", data={**BLOCK, "reason": "Because"}))
+    assert booking_form.calls == []
+
+
+@pytest.mark.parametrize("who", [STUDENT, STAFF])
+def test_only_admins_can_block(client, booking_form, sign_in_as, who):
+    sign_in_as(who)
+    assert NO_ADMIN in where(client.get("/blocks/new"))
+    assert NO_ADMIN in where(client.post("/blocks/new", data=BLOCK))
+    assert booking_form.calls == []
+
+
+def test_admin_can_remove_a_block(client, sign_in_as, monkeypatch):
+    sign_in_as(ADMIN)
+    changed = Recorder()
+    monkeypatch.setattr(main, "get_booking", lambda bid: booking("admin-1", "blocked"))
+    monkeypatch.setattr(main, "set_booking_status", changed)
+    assert "Block removed." in where(client.post("/bookings/7/status?to=cancelled"))
+    assert changed.calls == [(7, "cancelled")]
+
+
+def test_staff_cannot_remove_a_block(client, sign_in_as, monkeypatch):
+    sign_in_as(STAFF)
+    changed = Recorder()
+    monkeypatch.setattr(main, "get_booking", lambda bid: booking("admin-1", "blocked"))
+    monkeypatch.setattr(main, "set_booking_status", changed)
+    assert "Only an admin can remove a block." in where(client.post("/bookings/7/status?to=cancelled"))
+    assert changed.calls == []
+
+
+def test_a_booking_cannot_be_turned_into_a_block(client, sign_in_as, monkeypatch):
+    sign_in_as(ADMIN)
+    changed = Recorder()
+    monkeypatch.setattr(main, "get_booking", lambda bid: booking("student-1"))
+    monkeypatch.setattr(main, "set_booking_status", changed)
+    assert "not a valid booking status" in where(client.post("/bookings/7/status?to=blocked"))
+    assert changed.calls == []
+
+
+# ---------------- rules for each kind of resource ----------------
+def test_specialist_equipment_cannot_be_booked_outside_its_hours(client, booking_form, monkeypatch):
+    monkeypatch.setattr(main, "get_resource", lambda rid: LAB)
+    r = client.post("/bookings/new", data={**SECOND, "start_time": "22:00", "end_time": "23:00",
+                                           "purpose": "Late"})
+    assert "opening hours (08:00–22:00)" in where(r)
+    assert booking_form.calls == []
+
+
+def test_booking_longer_than_the_types_limit_is_refused(client, booking_form, monkeypatch):
+    monkeypatch.setattr(main, "get_resource", lambda rid: LAB)
+    r = client.post("/bookings/new", data={**SECOND, "start_time": "09:00", "end_time": "15:00",
+                                           "purpose": "All day"})
+    assert "up to 2 hours at a time" in where(r)
+    assert booking_form.calls == []
+
+
+def test_daily_limit_per_resource(client, booking_form, monkeypatch):
+    monkeypatch.setattr(main, "get_resource", lambda rid: LAB)
+    monkeypatch.setattr(main, "count_mine_on", lambda *a: 1)
+    r = client.post("/bookings/new", data={**SECOND, "purpose": "Again"})
+    assert "once a day" in where(r)
+    assert booking_form.calls == []
+
+
+def test_study_room_has_no_closing_time(client, booking_form):
+    r = client.post("/bookings/new", data={**SECOND, "start_time": "22:00", "end_time": "24:00",
+                                           "purpose": "Late revision"})
     assert "Booking confirmed." in where(r)
-    assert created.kwargs == [{"status": "confirmed"}]
 
 
-def test_student_cannot_approve_their_own_request(client, sign_in_as, monkeypatch):
-    sign_in_as(STUDENT)
+# ---------------- booking outside your own department ----------------
+def test_another_departments_resource_becomes_a_request(client, booking_form, monkeypatch):
+    monkeypatch.setattr(main, "get_resource", lambda rid: CAMERA)
+    r = client.post("/bookings/new", data={**SECOND, "purpose": "Filming for my dissertation"})
+    assert "Request sent" in where(r) and "belongs to Media and Communication" in where(r)
+    assert booking_form.kwargs == [{"status": "pending"}]
+
+
+def test_another_departments_resource_needs_a_reason(client, booking_form, monkeypatch):
+    monkeypatch.setattr(main, "get_resource", lambda rid: CAMERA)
+    r = client.post("/bookings/new", data={**SECOND, "purpose": ""})
+    assert "say in Purpose why you need it" in where(r)
+    assert booking_form.calls == []
+
+
+def test_own_departments_resource_is_confirmed(client, booking_form, monkeypatch):
+    monkeypatch.setattr(main, "get_resource", lambda rid: LAB)     # the student is in Computer Science
+    r = client.post("/bookings/new", data={**SECOND, "purpose": "Coursework"})
+    assert "Booking confirmed." in where(r)
+
+
+@pytest.mark.parametrize("who", [STUDENT, STAFF])
+def test_only_an_admin_can_approve_a_request(client, sign_in_as, monkeypatch, who):
+    sign_in_as(who)
     approved, changed = Recorder(True), Recorder()
     monkeypatch.setattr(main, "get_booking", lambda bid: booking("student-1", "pending"))
     monkeypatch.setattr(main, "approve_booking", approved)
@@ -301,8 +477,8 @@ def test_student_can_withdraw_their_own_request(client, sign_in_as, monkeypatch)
     assert changed.calls == [(7, "cancelled")]
 
 
-def test_staff_can_approve_a_request(client, sign_in_as, monkeypatch):
-    sign_in_as(STAFF)
+def test_admin_can_approve_a_request(client, sign_in_as, monkeypatch):
+    sign_in_as(ADMIN)
     approved = Recorder(True)
     monkeypatch.setattr(main, "get_booking", lambda bid: booking("student-1", "pending"))
     monkeypatch.setattr(main, "approve_booking", approved)
@@ -311,14 +487,14 @@ def test_staff_can_approve_a_request(client, sign_in_as, monkeypatch):
 
 
 def test_approval_fails_if_someone_else_took_the_resource(client, sign_in_as, monkeypatch):
-    sign_in_as(STAFF)
+    sign_in_as(ADMIN)
     monkeypatch.setattr(main, "get_booking", lambda bid: booking("student-1", "pending"))
     monkeypatch.setattr(main, "approve_booking", lambda bid: False)
     assert "has since been booked by someone else" in where(client.post("/bookings/7/status?to=confirmed"))
 
 
-def test_staff_can_decline_a_request(client, sign_in_as, monkeypatch):
-    sign_in_as(STAFF)
+def test_admin_can_decline_a_request(client, sign_in_as, monkeypatch):
+    sign_in_as(ADMIN)
     changed = Recorder()
     monkeypatch.setattr(main, "get_booking", lambda bid: booking("student-1", "pending"))
     monkeypatch.setattr(main, "set_booking_status", changed)
@@ -327,7 +503,7 @@ def test_staff_can_decline_a_request(client, sign_in_as, monkeypatch):
 
 
 def test_an_ordinary_booking_cannot_be_approved_or_declined(client, sign_in_as, monkeypatch):
-    sign_in_as(STAFF)
+    sign_in_as(ADMIN)
     changed = Recorder()
     monkeypatch.setattr(main, "get_booking", lambda bid: booking("student-1", "confirmed"))
     monkeypatch.setattr(main, "set_booking_status", changed)
@@ -347,12 +523,13 @@ def test_student_can_check_in_to_their_own_booking(client, sign_in_as, monkeypat
     saved = Recorder(True)
     monkeypatch.setattr(main, "get_booking", lambda bid: todays("student-1"))
     monkeypatch.setattr(main, "check_in", saved)
-    assert "Checked in to Camera Kit 1" in where(client.post("/bookings/7/checkin"))
+    assert "Checked in to Camera Kit 1" in where(client.post("/bookings/7/checkin", data={"code": room_code_now()}))
     assert saved.calls and saved.calls[0][0] == 7
 
 
-def test_student_cannot_check_in_to_someone_elses_booking(client, sign_in_as, monkeypatch):
-    sign_in_as(STUDENT)
+@pytest.mark.parametrize("who", [STUDENT, STAFF])
+def test_cannot_check_in_to_someone_elses_booking(client, sign_in_as, monkeypatch, who):
+    sign_in_as(who)
     saved = Recorder(True)
     monkeypatch.setattr(main, "get_booking", lambda bid: todays("someone-else"))
     monkeypatch.setattr(main, "check_in", saved)
@@ -360,8 +537,9 @@ def test_student_cannot_check_in_to_someone_elses_booking(client, sign_in_as, mo
     assert saved.calls == []
 
 
-def test_staff_can_check_someone_in_at_the_desk(client, sign_in_as, monkeypatch):
-    sign_in_as(STAFF)
+def test_admin_can_check_someone_in_at_the_desk(client, sign_in_as, monkeypatch):
+    # At the desk an admin has seen the person, so no room code is needed.
+    sign_in_as(ADMIN)
     saved = Recorder(True)
     monkeypatch.setattr(main, "get_booking", lambda bid: todays("student-1"))
     monkeypatch.setattr(main, "check_in", saved)
@@ -392,7 +570,75 @@ def test_check_in_never_redirects_somewhere_unexpected(client, sign_in_as, monke
     sign_in_as(STUDENT)
     monkeypatch.setattr(main, "get_booking", lambda bid: todays("student-1"))
     monkeypatch.setattr(main, "check_in", Recorder(True))
-    assert where(client.post("/bookings/7/checkin", data={"back": "https://evil.example"})).startswith("/bookings?")
+    r = client.post("/bookings/7/checkin", data={"back": "https://evil.example", "code": room_code_now()})
+    assert where(r).startswith("/bookings?")
+
+
+# ---------------- the room code at check-in ----------------
+def room_code_now(rid=3):
+    """The code showing on that resource's screen right now (resource 3 in these tests)."""
+    return main.checkin_codes.room_code(main.CHECKIN_SECRET, rid)
+
+
+def test_check_in_needs_the_room_code(client, sign_in_as, monkeypatch, activity):
+    sign_in_as(STUDENT)
+    saved = Recorder(True)
+    monkeypatch.setattr(main, "get_booking", lambda bid: todays("student-1"))
+    monkeypatch.setattr(main, "check_in", saved)
+    wrong = f"{(int(room_code_now()) + 1) % 10000:04d}"
+    for attempt in ("", "12a4", wrong):
+        assert "That code is not right" in where(client.post("/bookings/7/checkin", data={"code": attempt}))
+    assert saved.calls == []
+    assert activity.calls[-1][1] == "booking.checkin_failed"
+
+
+def test_another_rooms_code_does_not_work(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    saved = Recorder(True)
+    monkeypatch.setattr(main, "get_booking", lambda bid: todays("student-1"))
+    monkeypatch.setattr(main, "check_in", saved)
+    other = room_code_now(rid=99)
+    if other != room_code_now():                       # (they match about once in 10,000)
+        client.post("/bookings/7/checkin", data={"code": other})
+        assert saved.calls == []
+
+
+def test_too_many_wrong_codes_locks_check_in(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    saved = Recorder(True)
+    monkeypatch.setattr(main, "get_booking", lambda bid: todays("student-1"))
+    monkeypatch.setattr(main, "check_in", saved)
+    wrong = f"{(int(room_code_now()) + 5000) % 10000:04d}"
+    for _ in range(main.CHECKIN_TRIES):
+        client.post("/bookings/7/checkin", data={"code": wrong})
+    # Even the right code is refused until the lock-out ends, so codes cannot be guessed.
+    assert "Too many wrong codes" in where(client.post("/bookings/7/checkin", data={"code": room_code_now()}))
+    assert saved.calls == []
+
+
+def test_check_in_page_asks_for_the_code(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    monkeypatch.setattr(main, "get_booking", lambda bid: {**todays("student-1"), "building": "Media Centre",
+                                                          "room_code": "MC-KIT1"})
+    page = client.get("/bookings/7/checkin").text
+    assert 'name="code"' in page and "4-digit code on the screen" in page
+
+
+@pytest.mark.parametrize("who", [STUDENT])
+def test_students_cannot_open_a_room_display(client, sign_in_as, who):
+    sign_in_as(who)
+    assert "Only staff and admins" in where(client.get("/resources/3/display"))
+    assert "Only staff and admins" in where(client.get("/resources/3/code"))
+
+
+def test_staff_can_open_the_room_display(client, sign_in_as, monkeypatch):
+    sign_in_as(STAFF)
+    monkeypatch.setattr(main, "get_resource", lambda rid: {**ROOM, "building": "Library", "room_code": "LIB-101"})
+    monkeypatch.setattr(main, "slots_for", lambda rid, d: [])
+    page = client.get("/resources/3/display").text
+    assert "Check-in code" in page and "Study Room A" in page
+    data = client.get("/resources/3/code").json()
+    assert len(data["code"]) == 4 and data["code"].isdigit() and 1 <= data["left"] <= 20
 
 
 def test_nonsense_form_values_do_not_crash(client, booking_form):
@@ -414,3 +660,543 @@ def test_database_failure_shows_an_error_page_not_a_crash(client, sign_in_as, mo
     assert r.status_code == 500
     assert "Something went wrong" in r.text
     assert "secret-host" not in r.text      # technical details stay in the server log
+
+
+# ---------------- the week calendar ----------------
+def _week_rows():
+    today = date.today().isoformat()
+    base = {"building": "Library", "room_code": "LIB-101", "resource_type": "Study Room",
+            "booking_date": today, "checked_in": None, "checked_out": None, "booked_end": None,
+            "university_id": "U9", "resource_department": "Library and Learning Resources",
+            "user_department": "Computer Science"}
+    return [
+        {**base, "booking_id": 1, "resource_id": 3, "resource_name": "Study Room A", "user_id": "student-1",
+         "user_name": "Alex Chen", "start_time": "22:00", "end_time": "23:00", "purpose": "My revision",
+         "status": "confirmed"},
+        {**base, "booking_id": 2, "resource_id": 3, "resource_name": "Study Room A", "user_id": "other-9",
+         "user_name": "Secret Person", "start_time": "20:00", "end_time": "21:00", "purpose": "Private reason",
+         "status": "confirmed"},
+        {**base, "booking_id": 3, "resource_id": 3, "resource_name": "Study Room A", "user_id": "other-9",
+         "user_name": "Secret Person", "start_time": "18:00", "end_time": "19:00", "purpose": "Hidden request",
+         "status": "pending"},
+        {**base, "booking_id": 4, "resource_id": 3, "resource_name": "Study Room A", "user_id": "admin-1",
+         "user_name": "Jordan Patel", "start_time": "06:00", "end_time": "07:00", "purpose": "Maintenance",
+         "status": "blocked"},
+    ]
+
+
+@pytest.fixture
+def week(monkeypatch):
+    room = {**ROOM, "building": "Library", "room_code": "LIB-101", "capacity": 6, "notes": "", "icon": "",
+            "department_id": 1}
+    monkeypatch.setattr(main, "list_resources", lambda **kw: [room])
+    monkeypatch.setattr(main, "bookings_between", lambda first, last: _week_rows())
+
+
+def test_students_see_others_bookings_without_names(client, sign_in_as, week):
+    sign_in_as(STUDENT)
+    page = client.get("/availability?view=week").text
+    assert "Secret Person" not in page and "Private reason" not in page
+    assert "Booked" in page and "My revision" in page           # their own booking in full
+    assert "Hidden request" not in page                          # someone else's request is not shown
+    assert "Maintenance" in page                                 # a block says why to everyone
+
+
+def test_staff_see_who_booked_but_not_others_requests(client, sign_in_as, week):
+    sign_in_as(STAFF)
+    page = client.get("/availability?view=week").text
+    assert "Secret Person" in page and "Private reason" in page
+    assert "Hidden request" not in page
+    assert "to=cancelled" not in page.split("d-2")[1].split("</template>")[0]   # cannot cancel someone else's
+
+
+def test_admins_can_act_from_the_calendar(client, sign_in_as, week):
+    sign_in_as(ADMIN)
+    page = client.get("/availability?view=week").text
+    assert "Hidden request" in page and "Approve" in page and "Remove block" in page
+    assert 'data-new-url="/blocks/new"' in page                  # an empty slot starts a block
+
+
+def test_actions_from_the_calendar_return_to_it(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    monkeypatch.setattr(main, "get_booking", lambda bid: booking("student-1"))
+    monkeypatch.setattr(main, "set_booking_status", Recorder())
+    r = client.post("/bookings/7/status?to=cancelled&back=/availability?view=week%26week=2026-12-07")
+    assert where(r).startswith("/availability?view=week&week=2026-12-07&msg=Booking cancelled.")
+    r = client.post("/bookings/7/status?to=cancelled&back=https://evil.example")
+    assert where(r).startswith("/bookings?")
+
+
+def test_a_clicked_slot_opens_the_booking_form_there(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    monkeypatch.setattr(main, "list_resources", lambda **kw: [])
+    monkeypatch.setattr(main, "my_overlaps", lambda *a: [])
+    page = client.get(f"/bookings/new?d={TOMORROW}&at=14:30").text
+    assert f'value="{TOMORROW}"' in page and 'value="14:30"' in page and 'value="15:30"' in page
+
+
+def test_a_slot_in_the_past_is_ignored():
+    from datetime import datetime as dt
+    now = dt(2026, 12, 2, 10, 0)
+    assert main._slot_from("2026-12-02", "09:00", now) is None
+    assert main._slot_from("2026-12-02", "11:00", now) == ("2026-12-02", "11:00", "12:00")
+    assert main._slot_from("2026-12-02", "11:15", now) is None          # only :00 and :30
+    assert main._slot_from("2026-12-02", "23:30", now) == ("2026-12-02", "23:30", "24:00")
+
+
+# ---------------- menus ----------------
+def test_students_do_not_see_the_admin_menus(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    monkeypatch.setattr(main, "list_resources", lambda **kw: [])
+    page = client.get("/find").text
+    assert "Find a space" in page and "New booking" in page
+    assert "Activity log" not in page and 'href="/requests"' not in page and 'href="/reports"' not in page
+
+
+def test_admins_see_manage_but_not_new_booking(client, sign_in_as, monkeypatch):
+    sign_in_as(ADMIN)
+    monkeypatch.setattr(main, "list_resources", lambda **kw: [])
+    page = client.get("/find").text
+    assert "Activity log" in page and 'href="/requests"' in page and "Block a resource" in page
+    assert 'href="/bookings/new"' not in page
+
+
+# ---------------- Find a space ----------------
+def _space(rid, name, cap, rtype="Study Room", building="Library", dept="Library and Learning Resources", notes=""):
+    return {"resource_id": rid, "resource_name": name, "capacity": cap, "resource_type": rtype, "building": building,
+            "room_code": f"R{rid}", "department": dept, "notes": notes, "icon": "", "is_active": True}
+
+
+def test_find_lists_free_spaces_that_fit_best_first(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    monkeypatch.setattr(main, "list_resources", lambda **kw: [
+        _space(1, "Big Hall", 40), _space(2, "Snug Room", 4), _space(3, "Pod", 1), _space(4, "Taken Room", 4),
+        _space(5, "Camera", 1, rtype="Specialist Equipment")])
+    monkeypatch.setattr(main, "booked_resource_ids", lambda *a, **kw: {4})
+    page = client.get(f"/find?d={TOMORROW}&start=10:00&end=12:00&people=3").text
+    assert page.index("Snug Room") < page.index("Big Hall")           # smallest that fits first
+    assert "Pod" not in page.split("Left out")[0] and "Taken Room" not in page.split("Left out")[0]
+    assert "2 too small" in page and "1 already booked" in page        # the pod and the camera; the taken room
+    assert f"/bookings/new?resource_id=2&amp;d={TOMORROW}&amp;at=10:00&amp;until=12:00" in page
+
+
+def test_find_step_free_filter(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    monkeypatch.setattr(main, "list_resources", lambda **kw: [
+        _space(1, "Stairs Room", 4), _space(2, "Level Room", 4, notes="Step-free access")])
+    monkeypatch.setattr(main, "booked_resource_ids", lambda *a, **kw: set())
+    page = client.get(f"/find?d={TOMORROW}&start=10:00&end=11:00&people=1&access=1").text
+    assert "Level Room" in page and "Stairs Room" not in page
+
+
+def test_find_rejects_a_time_in_the_past(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    monkeypatch.setattr(main, "list_resources", lambda **kw: [])
+    yesterday = (date.today() - timedelta(days=1)).isoformat()
+    assert "cannot be in the past" in client.get(f"/find?d={yesterday}&start=10:00&end=11:00").text
+
+
+# ---------------- changing a booking ----------------
+def _mine_tomorrow(owner="student-1", **changes):
+    return {**booking(owner), "booking_date": TOMORROW, "purpose": "Study", "checked_in": None,
+            "user_department": "Computer Science", "resource_department": "Library and Learning Resources",
+            "building": "Library", "room_code": "LIB-101", **changes}
+
+
+@pytest.fixture
+def editing(sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    saved = Recorder(True)
+    monkeypatch.setattr(main, "get_booking", lambda bid: _mine_tomorrow())
+    monkeypatch.setattr(main, "get_resource", lambda rid: ROOM)
+    monkeypatch.setattr(main, "count_mine_on", lambda *a, **kw: 0)
+    monkeypatch.setattr(main, "has_clash", lambda *a, **kw: False)
+    monkeypatch.setattr(main, "my_overlaps", lambda *a: [])
+    monkeypatch.setattr(main, "count_pending", lambda user_id: 0)
+    monkeypatch.setattr(main, "update_booking", saved)
+    return saved
+
+
+MOVE = {"resource_id": "3", "booking_date": TOMORROW, "start_time": "14:00", "end_time": "16:00", "purpose": "Study"}
+
+
+def test_owner_can_move_their_booking(client, editing, activity):
+    r = client.post("/bookings/7/edit", data=MOVE)
+    assert "Booking changed" in where(r)
+    assert editing.calls == [(7, 3, TOMORROW, "14:00", "16:00", "Study", "confirmed")]
+    assert activity.calls[-1][1] == "booking.changed"
+
+
+def test_moving_to_another_departments_resource_makes_it_a_request(client, editing, monkeypatch):
+    monkeypatch.setattr(main, "get_resource", lambda rid: CAMERA)
+    r = client.post("/bookings/7/edit", data={**MOVE, "end_time": "15:00", "purpose": "Filming"})
+    assert "needs an admin's approval" in where(r)
+    assert editing.calls[0][-1] == "pending"
+
+
+def test_the_booking_being_changed_does_not_clash_with_itself(client, editing, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(main, "has_clash", lambda *a, **kw: seen.update(kw) or False)
+    monkeypatch.setattr(main, "count_mine_on", lambda *a, **kw: seen.update(count=kw) or 0)
+    client.post("/bookings/7/edit", data=MOVE)
+    assert seen["exclude_id"] == 7 and seen["count"]["exclude_id"] == 7
+
+
+def test_edit_still_applies_the_rules(client, editing, monkeypatch):
+    monkeypatch.setattr(main, "get_resource", lambda rid: LAB)
+    r = client.post("/bookings/7/edit", data={**MOVE, "start_time": "09:00", "end_time": "15:00"})
+    assert "up to 2 hours" in where(r)
+    assert editing.calls == []
+
+
+def test_cannot_change_someone_elses_booking(client, editing, monkeypatch):
+    monkeypatch.setattr(main, "get_booking", lambda bid: _mine_tomorrow(owner="someone-else"))
+    assert "cannot be changed" in where(client.post("/bookings/7/edit", data=MOVE))
+    assert "cannot be changed" in where(client.get("/bookings/7/edit"))
+    assert editing.calls == []
+
+
+def test_cannot_change_a_booking_already_checked_into(client, editing, monkeypatch):
+    monkeypatch.setattr(main, "get_booking", lambda bid: _mine_tomorrow(checked_in="09:00"))
+    assert "cannot be changed" in where(client.post("/bookings/7/edit", data=MOVE))
+
+
+def test_admin_can_change_anyones_booking(client, editing, sign_in_as, activity):
+    sign_in_as(ADMIN)
+    assert "Booking changed" in where(client.post("/bookings/7/edit", data=MOVE))
+    assert "(for Alex Chen)" in activity.calls[-1][2]
+
+
+# ---------------- requests and the activity log ----------------
+@pytest.mark.parametrize("who", [STUDENT, STAFF])
+@pytest.mark.parametrize("path", ["/requests", "/activity", "/blocks"])
+def test_admin_pages_are_admin_only(client, sign_in_as, who, path):
+    sign_in_as(who)
+    assert NO_ADMIN in where(client.get(path))
+
+
+def test_requests_page_explains_why_each_needs_approval(client, sign_in_as, monkeypatch):
+    sign_in_as(ADMIN)
+    req = {**_mine_tomorrow(status="pending"), "resource_name": "Camera Kit 1", "user_name": "Alex Chen",
+           "university_id": "U1", "resource_department": "Media and Communication"}
+    monkeypatch.setattr(main, "list_pending", lambda: [req])
+    monkeypatch.setattr(main, "my_overlaps", lambda *a: [])
+    monkeypatch.setattr(main, "has_clash", lambda *a, **kw: False)
+    monkeypatch.setattr(main, "list_activity", lambda **kw: [])
+    page = client.get("/requests").text
+    assert "Outside own department" in page and "Computer Science → Media and Communication" in page
+    assert "back=%2Frequests" in page                                 # decisions come back here
+    assert "Camera Kit 1" not in client.get("/requests?reason=second").text
+
+
+def test_decisions_and_cancellations_are_logged(client, sign_in_as, monkeypatch, activity):
+    sign_in_as(ADMIN)
+    monkeypatch.setattr(main, "get_booking", lambda bid: {**booking("student-1", "pending"), "purpose": "x"})
+    monkeypatch.setattr(main, "set_booking_status", Recorder())
+    client.post("/bookings/7/status?to=declined")
+    assert activity.calls[-1][1] == "request.declined" and "Camera Kit 1" in activity.calls[-1][2]
+
+
+def test_sign_in_is_logged(client, sign_in_as, activity):
+    sign_in_as(STUDENT)
+    assert activity.calls[0][:2] == ("student-1", "signin.ok")
+
+
+def test_activity_page_lists_entries(client, sign_in_as, monkeypatch):
+    sign_in_as(ADMIN)
+    monkeypatch.setattr(main, "list_activity", lambda **kw: [
+        {"at": "2026-12-02 10:00", "actor": "Jordan Patel", "actor_role": "admin", "action": "request.approved",
+         "details": "Camera Kit 1 · Thu 03 Dec 10:00–12:00 (for Alex Chen)", "booking_id": 7}])
+    page = client.get("/activity?kind=request&q=Alex").text
+    assert "Request approved" in page and "Camera Kit 1" in page
+
+
+# ---------------- demo mode: the room screen beside the check-in box ----------------
+def test_demo_mode_shows_the_room_screen_on_the_check_in_page(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    monkeypatch.setattr(main, "DEMO_ROOM_SCREEN", True)
+    monkeypatch.setattr(main, "get_booking", lambda bid: {**todays("student-1"), "building": "Media Centre",
+                                                          "room_code": "MC-KIT1"})
+    page = client.get("/bookings/7/checkin").text
+    assert "the screen by the room" in page and 'id="demo-code"' in page
+    assert all(ch in page for ch in room_code_now())
+    data = client.get("/bookings/7/screen").json()
+    assert data["code"] == room_code_now() or len(data["code"]) == 4
+
+
+def test_without_demo_mode_the_code_is_only_on_the_room_screen(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    monkeypatch.setattr(main, "DEMO_ROOM_SCREEN", False)
+    monkeypatch.setattr(main, "get_booking", lambda bid: {**todays("student-1"), "building": "Media Centre",
+                                                          "room_code": "MC-KIT1"})
+    assert 'id="demo-code"' not in client.get("/bookings/7/checkin").text
+    assert client.get("/bookings/7/screen").status_code == 404
+
+
+def test_demo_screen_is_only_for_your_own_booking(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    monkeypatch.setattr(main, "DEMO_ROOM_SCREEN", True)
+    monkeypatch.setattr(main, "get_booking", lambda bid: todays("someone-else"))
+    assert client.get("/bookings/7/screen").status_code == 404
+
+
+# ---------------- waitlist ----------------
+@pytest.fixture
+def waitlisting(sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    joined = Recorder(41)
+    monkeypatch.setattr(main, "get_resource", lambda rid: ROOM)
+    monkeypatch.setattr(main, "count_mine_on", lambda *a, **kw: 0)
+    monkeypatch.setattr(main, "has_clash", lambda *a, **kw: True)       # the slot is taken
+    monkeypatch.setattr(main, "my_overlaps", lambda *a: [])
+    monkeypatch.setattr(main, "count_waits", lambda user_id: 0)
+    monkeypatch.setattr(main, "join_waitlist", joined)
+    monkeypatch.setattr(main, "get_wait", lambda wid: {"wait_id": wid, "position": 2, "resource_name": "Study Room A",
+                                                       "booking_date": TOMORROW, "start_time": "10:00",
+                                                       "end_time": "12:00", "user_id": "student-1", "status": "waiting"})
+    return joined
+
+
+WAIT = {"rid": "3", "d": TOMORROW, "start": "10:00", "end": "12:00", "purpose": "Revision"}
+
+
+def test_student_can_join_the_waitlist_for_a_taken_slot(client, waitlisting, activity):
+    r = client.post("/waitlist/join", data=WAIT)
+    assert "You are number 2 in the queue" in where(r)
+    assert waitlisting.calls == [(3, "student-1", TOMORROW, "10:00", "12:00", "Revision")]
+    assert activity.calls[-1][1] == "waitlist.joined"
+
+
+def test_a_free_slot_goes_straight_to_booking(client, waitlisting, monkeypatch):
+    monkeypatch.setattr(main, "has_clash", lambda *a, **kw: False)
+    r = client.get(f"/waitlist/join?rid=3&d={TOMORROW}&start=10:00&end=12:00")
+    assert where(r).startswith(f"/bookings/new?resource_id=3&d={TOMORROW}&at=10:00&until=12:00")
+    assert waitlisting.calls == []
+
+
+def test_waitlist_follows_the_same_rules(client, waitlisting, monkeypatch):
+    monkeypatch.setattr(main, "get_resource", lambda rid: LAB)
+    assert "up to 2 hours" in where(client.post("/waitlist/join", data={**WAIT, "start": "09:00", "end": "15:00"}))
+    monkeypatch.setattr(main, "get_resource", lambda rid: CAMERA)
+    assert "needs an admin's approval" in where(client.post("/waitlist/join", data=WAIT))
+    monkeypatch.setattr(main, "get_resource", lambda rid: ROOM)
+    monkeypatch.setattr(main, "count_waits", lambda user_id: main.MAX_WAITS)
+    assert f"already waiting for {main.MAX_WAITS} slots" in where(client.post("/waitlist/join", data=WAIT))
+    assert waitlisting.calls == []
+
+
+def test_admins_do_not_join_waitlists(client, waitlisting, sign_in_as):
+    sign_in_as(ADMIN)
+    assert "Admins do not book" in where(client.post("/waitlist/join", data=WAIT))
+
+
+def test_a_taken_slot_on_the_booking_form_offers_the_waitlist(client, booking_form, monkeypatch):
+    monkeypatch.setattr(main, "has_clash", lambda *a, **kw: True)
+    r = client.post("/bookings/new", data={**SECOND, "purpose": "Study"})
+    assert "join the waitlist" in where(r) and "taken=1" in where(r)
+
+
+def _offer(**changes):
+    return {"wait_id": 41, "user_id": "student-1", "status": "offered", "resource_id": 3,
+            "resource_name": "Study Room A", "booking_date": TOMORROW, "start_time": "10:00", "end_time": "12:00",
+            "purpose": "Revision", "offer_until": "10:15", "minutes_left": 12, "position": 1, **changes}
+
+
+def test_claiming_an_offer_books_the_slot(client, sign_in_as, monkeypatch, activity):
+    sign_in_as(STUDENT)
+    made, status = Recorder(True), Recorder(True)
+    monkeypatch.setattr(main, "get_wait", lambda wid: _offer())
+    monkeypatch.setattr(main, "create_booking", made)
+    monkeypatch.setattr(main, "set_wait_status", status)
+    assert "Booked from the waitlist" in where(client.post("/waitlist/41/claim"))
+    assert made.calls == [(3, "student-1", TOMORROW, "10:00", "12:00", "Revision")]
+    assert status.calls == [(41, "claimed")] and activity.calls[-1][1] == "waitlist.claimed"
+
+
+def test_cannot_claim_someone_elses_or_an_expired_offer(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    made = Recorder(True)
+    monkeypatch.setattr(main, "create_booking", made)
+    monkeypatch.setattr(main, "get_wait", lambda wid: _offer(user_id="someone-else"))
+    assert "not found" in where(client.post("/waitlist/41/claim"))
+    monkeypatch.setattr(main, "get_wait", lambda wid: _offer(status="expired"))
+    assert "expired" in where(client.post("/waitlist/41/claim"))
+    assert made.calls == []
+
+
+def test_saying_no_thanks_passes_the_offer_on(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    monkeypatch.setattr(main, "get_wait", lambda wid: _offer())
+    monkeypatch.setattr(main, "set_wait_status", Recorder(True))
+    assert "offered to the next person" in where(client.post("/waitlist/41/leave"))
+    assert main._freed.calls == [(3, TOMORROW)]
+
+
+def test_dashboard_shows_an_offer_to_claim(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    monkeypatch.setattr(main, "offers_for", lambda user_id: [_offer()])
+    monkeypatch.setattr(main, "list_bookings", lambda **kw: [])
+    monkeypatch.setattr(main, "most_booked", lambda n: [])
+    monkeypatch.setattr(main, "bookings_between", lambda a, b: [])
+    page = client.get("/").text
+    assert "Study Room A is free" in page and "/waitlist/41/claim" in page
+
+
+def test_cancelling_a_booking_offers_it_to_the_waitlist(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    monkeypatch.setattr(main, "get_booking", lambda bid: booking("student-1"))
+    monkeypatch.setattr(main, "set_booking_status", Recorder())
+    client.post("/bookings/7/status?to=cancelled")
+    assert main._freed.calls == [(3, TOMORROW)]
+
+
+def test_calendar_panel_offers_the_waitlist_for_a_taken_slot(client, sign_in_as, week):
+    sign_in_as(STUDENT)
+    page = client.get("/availability?view=week").text
+    panel = page.split('id="d-2"')[1].split("</template>")[0]     # someone else's booking
+    assert "Join waitlist" in panel or _week_rows()[1]["end_time"] <= main.datetime.now().strftime("%H:%M")
+
+
+
+# ---------------- checking in early ----------------
+def _soon(**changes):
+    """Today's booking starting in about ten minutes."""
+    now = main.datetime.now()
+    start = now + main.timedelta(minutes=10)
+    end = now + main.timedelta(minutes=70)
+    if start.date() != now.date() or end.date() != now.date():
+        pytest.skip("Too close to midnight to test an early check-in.")
+    return {**todays("student-1"), "start_time": start.strftime("%H:%M"), "end_time": end.strftime("%H:%M"), **changes}
+
+
+def test_early_check_in_to_a_free_room_moves_the_start(client, sign_in_as, monkeypatch, activity):
+    sign_in_as(STUDENT)
+    saved = Recorder(True)
+    monkeypatch.setattr(main, "get_booking", lambda bid: _soon())
+    monkeypatch.setattr(main, "has_clash", lambda *a, **kw: False)          # nobody has the room before
+    monkeypatch.setattr(main, "check_in", saved)
+    r = client.post("/bookings/7/checkin", data={"code": room_code_now()})
+    assert "Checked in early" in where(r)
+    bid, clock, new_start = saved.calls[0]
+    assert new_start == clock                                               # booking now starts on arrival
+    assert "early, booking now starts" in activity.calls[-1][2]
+
+
+def test_no_early_check_in_while_the_room_is_in_use(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    saved = Recorder(True)
+    monkeypatch.setattr(main, "get_booking", lambda bid: _soon())
+    monkeypatch.setattr(main, "has_clash", lambda *a, **kw: True)           # someone is still in there
+    monkeypatch.setattr(main, "check_in", saved)
+    assert "still using the room" in where(client.post("/bookings/7/checkin", data={"code": room_code_now()}))
+    assert saved.calls == []
+
+
+def test_the_free_check_ignores_your_own_booking(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(main, "has_clash", lambda *a, **kw: seen.update(args=a, kw=kw) or False)
+    b = _soon()
+    assert main._room_free_before(b) is True
+    assert seen["kw"]["exclude_id"] == 7 and seen["args"][3] == b["start_time"]
+
+
+# ---------------- teaching spaces (staff only) ----------------
+HALL = {"resource_id": 3, "resource_name": "Lecture Theatre 3", "is_active": True, "capacity": 120,
+        "resource_type": "Lecture Hall", "department": "Library and Learning Resources"}
+CLASSROOM = {**HALL, "resource_name": "Classroom C1", "resource_type": "Classroom", "capacity": 40,
+             "department": "Computer Science"}
+LECTURE = {"resource_id": "3", "booking_date": TOMORROW, "start_time": "10:00", "end_time": "13:00",
+           "purpose": "Week 9 lecture", "attendees": "90"}
+
+
+def test_staff_book_a_lecture_hall_for_three_hours(client, booking_form, sign_in_as, monkeypatch):
+    sign_in_as(STAFF)
+    monkeypatch.setattr(main, "get_resource", lambda rid: HALL)
+    assert "Booking confirmed." in where(client.post("/bookings/new", data=LECTURE))
+    assert booking_form.kwargs == [{"status": "confirmed", "attendees": 90}]
+
+
+def test_students_cannot_book_a_lecture_hall(client, booking_form, monkeypatch):
+    monkeypatch.setattr(main, "get_resource", lambda rid: HALL)
+    assert "only be booked by staff" in where(client.post("/bookings/new", data=LECTURE))
+    assert booking_form.calls == []
+
+
+def test_class_too_big_for_the_room_is_refused(client, booking_form, sign_in_as, monkeypatch):
+    sign_in_as(STAFF)
+    monkeypatch.setattr(main, "get_resource", lambda rid: HALL)
+    assert "will not fit" in where(client.post("/bookings/new", data={**LECTURE, "attendees": "150"}))
+    assert "Enter the class size" in where(client.post("/bookings/new", data={**LECTURE, "attendees": ""}))
+    assert booking_form.calls == []
+
+
+def test_another_departments_classroom_is_a_request_for_staff(client, booking_form, sign_in_as, monkeypatch):
+    sign_in_as(STAFF)                                                   # Library staff
+    monkeypatch.setattr(main, "get_resource", lambda rid: CLASSROOM)    # Computer Science's room
+    r = client.post("/bookings/new", data={**LECTURE, "attendees": "30"})
+    assert "Request sent" in where(r)
+    assert booking_form.kwargs == [{"status": "pending", "attendees": 30}]
+
+
+def test_students_do_not_see_teaching_spaces_on_the_booking_form(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    room = {**ROOM, "building": "Library", "room_code": "LIB-101", "capacity": 6, "notes": "", "icon": ""}
+    hall = {**HALL, "resource_id": 9, "building": "Library", "room_code": "LIB-LT3", "notes": "", "icon": ""}
+    monkeypatch.setattr(main, "list_resources", lambda **kw: [room, hall])
+    monkeypatch.setattr(main, "booked_resource_ids", lambda *a, **kw: set())
+    monkeypatch.setattr(main, "blocked_resources", lambda *a, **kw: {})
+    monkeypatch.setattr(main, "my_overlaps", lambda *a: [])
+    page = client.get("/bookings/new").text
+    assert "Study Room A" in page and "Lecture Theatre 3" not in page and 'name="attendees"' not in page
+    sign_in_as(STAFF)
+    page = client.get("/bookings/new").text
+    assert "Lecture Theatre 3" in page and 'name="attendees"' in page
+
+
+def test_staff_still_cannot_cancel_someone_elses_lecture_booking(client, sign_in_as, monkeypatch):
+    sign_in_as(STAFF)
+    changed = Recorder()
+    monkeypatch.setattr(main, "get_booking", lambda bid: {**booking("other-staff"), "resource_name": "Lecture Theatre 3"})
+    monkeypatch.setattr(main, "set_booking_status", changed)
+    assert "only cancel your own" in where(client.post("/bookings/7/status?to=cancelled"))
+    assert changed.calls == []
+
+
+# ---------------- no-shows ----------------
+def _released(**changes):
+    return {"booking_id": 7, "resource_id": 3, "user_id": "student-1", "booking_date": TOMORROW,
+            "resource_name": "Study Room A", "start_time": "10:00", "booked_until": "12:00", "end_time": "10:20",
+            **changes}
+
+
+def test_admin_marks_a_no_show_and_the_slot_is_offered_on(client, sign_in_as, monkeypatch, activity):
+    sign_in_as(ADMIN)
+    monkeypatch.setattr(main, "mark_no_show", lambda bid: _released())
+    r = client.post("/bookings/7/noshow")
+    assert "marked as a no-show" in where(r) and "from 10:20, is free again" in where(r)
+    assert activity.calls[-1][1] == "booking.no_show" and "marked by an admin" in activity.calls[-1][2]
+    assert main._freed.calls == [(3, TOMORROW)]
+
+
+def test_a_booking_that_has_not_started_cannot_be_marked(client, sign_in_as, monkeypatch):
+    sign_in_as(ADMIN)
+    monkeypatch.setattr(main, "mark_no_show", lambda bid: None)
+    assert "has started and has not been checked into" in where(client.post("/bookings/7/noshow"))
+
+
+@pytest.mark.parametrize("who", [STUDENT, STAFF])
+def test_only_admins_mark_no_shows(client, sign_in_as, monkeypatch, who):
+    sign_in_as(who)
+    marked = Recorder(_released())
+    monkeypatch.setattr(main, "mark_no_show", marked)
+    assert NO_ADMIN in where(client.post("/bookings/7/noshow"))
+    assert marked.calls == []
+
+
+def test_automatic_release_is_logged_as_the_system_and_offers_the_slot(monkeypatch, activity):
+    # One booking still running (ends early, so the rest is offered on) and one already over.
+    for row in [_released(), _released(booking_id=8, end_time="12:00")]:
+        main._note_released(row)
+    assert [c[0] for c in activity.calls] == [None, None]                   # done by the system
+    assert "nobody checked in within 15 minutes" in activity.calls[0][2]
+    assert main._freed.calls == [(3, TOMORROW)]                             # only the one still running

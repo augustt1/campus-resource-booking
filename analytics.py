@@ -48,10 +48,10 @@ def kpis(days=30):
                            FILTER (WHERE b.booked_end IS NOT NULL), 0) AS handed_back,
 
                   COALESCE(SUM(EXTRACT(EPOCH FROM (b.end_time - b.start_time)) / 3600)
-                           FILTER (WHERE s.code NOT IN ('cancelled', 'pending', 'declined')), 0) AS hours
+                           FILTER (WHERE s.code NOT IN ('cancelled', 'pending', 'declined', 'blocked')), 0) AS hours
            FROM bookings b JOIN booking_statuses s ON s.status_id = b.status_id
            WHERE b.booking_date BETWEEN %s AND %s
-             AND s.code NOT IN ('pending', 'declined')    -- requests are not bookings
+             AND s.code NOT IN ('pending', 'declined', 'blocked')    -- requests are not bookings
         """,
         (frm, to), fetch="one",
     )
@@ -85,7 +85,7 @@ def bookings_by_type():
            JOIN resources r        ON r.resource_id = b.resource_id
            JOIN resource_types t   ON t.type_id = r.type_id
            JOIN booking_statuses s ON s.status_id = b.status_id
-           WHERE s.code NOT IN ('cancelled', 'pending', 'declined')
+           WHERE s.code NOT IN ('cancelled', 'pending', 'declined', 'blocked')
            GROUP BY t.name ORDER BY value DESC""",
         fetch="all",
     )
@@ -102,7 +102,7 @@ def weekly_trend(weeks=8, ahead=0):
     rows = _run(
         """SELECT date_trunc('week', b.booking_date)::date AS week_start, COUNT(*) AS n
            FROM bookings b JOIN booking_statuses s ON s.status_id = b.status_id
-           WHERE s.code NOT IN ('cancelled', 'pending', 'declined') AND b.booking_date BETWEEN %s AND %s
+           WHERE s.code NOT IN ('cancelled', 'pending', 'declined', 'blocked') AND b.booking_date BETWEEN %s AND %s
            GROUP BY 1""",
         (first_monday, this_monday + timedelta(weeks=ahead, days=6)), fetch="all",
     )
@@ -125,7 +125,7 @@ def most_booked(n=3):
            JOIN resources r        ON r.resource_id = b.resource_id
            JOIN resource_types t   ON t.type_id = r.type_id
            JOIN booking_statuses s ON s.status_id = b.status_id
-           WHERE s.code NOT IN ('cancelled', 'pending', 'declined')
+           WHERE s.code NOT IN ('cancelled', 'pending', 'declined', 'blocked')
            GROUP BY r.resource_id, t.name, t.icon
            ORDER BY bookings DESC, r.resource_name LIMIT %s""",
         (n,), fetch="all",
@@ -142,14 +142,93 @@ def by_building():
            FROM bookings b
            JOIN resources r        ON r.resource_id = b.resource_id
            JOIN booking_statuses s ON s.status_id = b.status_id
-           WHERE s.code NOT IN ('pending', 'declined')
+           WHERE s.code NOT IN ('pending', 'declined', 'blocked')
            GROUP BY r.building ORDER BY value DESC""",
         fetch="all",
     )
 
 
+def resource_usage(days=30):
+    """Every active resource with how much it was booked in the last
+    `days` days, busiest first. Includes resources nobody booked."""
+    days = _clamp(days, 30, 1, 3650)
+    rows = _run(
+        f"""SELECT r.resource_name, t.name AS resource_type,
+                   COUNT(b.booking_id) AS bookings,
+                   COALESCE(SUM(EXTRACT(EPOCH FROM (b.end_time - b.start_time)) / 3600), 0) AS hours
+            FROM resources r
+            JOIN resource_types t ON t.type_id = r.type_id
+            LEFT JOIN (
+                SELECT b.* FROM bookings b JOIN booking_statuses s ON s.status_id = b.status_id
+                WHERE {_REAL} AND b.booking_date BETWEEN %s AND %s
+            ) b ON b.resource_id = r.resource_id
+            WHERE r.is_active
+            GROUP BY r.resource_id, t.name
+            ORDER BY bookings DESC, hours DESC, r.resource_name""",
+        (date.today() - timedelta(days=days), date.today()), fetch="all",
+    )
+    for r in rows:
+        r["hours"] = float(r["hours"])
+    return rows
+
+
+def insights(types, usage, hours, k):
+    """Turn the charts into plain statements a resource manager can act on.
+
+    types: bookings_by_type(); usage: resource_usage(); hours:
+    hourly_demand(); k: kpis(). Returns a list of
+    {"title", "detail", "tone"}, where tone is "up" (demand to meet),
+    "down" (spare capacity) or "" (for information). Pure: no database."""
+    out = []
+    total = sum(t["value"] for t in types)
+    if total:
+        top, low = types[0], types[-1]
+        out.append({
+            "title": f'{top["label"]} is the most booked type ({_pct(top["value"], total):g}% of bookings)',
+            "detail": f'Demand is highest here, so this is where extra {top["label"].lower()} capacity would '
+                      "help most, for example by converting a little-used room.",
+            "tone": "up"})
+        if low is not top:
+            out.append({
+                "title": f'{low["label"]} is the least booked type ({_pct(low["value"], total):g}%)',
+                "detail": "Before buying more of these, check whether people know they exist and can find "
+                          "them; if demand stays low, the budget may be better spent elsewhere.",
+                "tone": "down"})
+    unused = [u for u in usage if u["bookings"] == 0]
+    if usage and unused:
+        names = ", ".join(u["resource_name"] for u in unused[:3]) + (" and others" if len(unused) > 3 else "")
+        out.append({
+            "title": f"{len(unused)} of {len(usage)} resources were not booked at all in the last 30 days",
+            "detail": f"For example {names}. These are candidates to move, merge or repurpose.",
+            "tone": "down"})
+    busiest = max(hours, key=lambda h: h["value"], default=None)
+    if busiest and busiest["value"]:
+        h = int(busiest["label"][:2])
+        out.append({
+            "title": f'The busiest hour is {h:02d}:00–{(h + 1) % 24:02d}:00',
+            "detail": "Plan staff cover, cleaning and maintenance around this peak, and keep the quietest "
+                      "hours for work that takes resources out of use.",
+            "tone": ""})
+    if k.get("total_bookings"):
+        if k["no_show_rate"] > 8:
+            out.append({
+                "title": f'{k["no_show_rate"]:g}% of bookings were not attended',
+                "detail": "Resources were held but left empty. Check-in makes these visible; a reminder or a "
+                          "release after 15 minutes without check-in would free them for others.",
+                "tone": "down"})
+        elif k["left_early"]:
+            out.append({
+                "title": f'Early check-outs handed back {k["hours_handed_back"]:g} hours',
+                "detail": "Time people booked but did not need went back to others because they checked out "
+                          "early: evidence that check-in and check-out are freeing up resources.",
+                "tone": ""})
+    return out
+
+
 # ---------------- the staff dashboard: what is happening today ----------------
-_REAL = "s.code NOT IN ('cancelled', 'pending', 'declined')"     # bookings that actually count
+# Bookings that actually count. A block (an admin taking a resource out of
+# use for maintenance or an exam) is not demand, so it is left out too.
+_REAL = "s.code NOT IN ('cancelled', 'pending', 'declined', 'blocked')"
 
 
 def today_snapshot(now=None):
@@ -192,6 +271,9 @@ DAY_FILTERS = {
     "weekends": ("Weekends", " AND EXTRACT(ISODOW FROM b.booking_date) >= 6"),
 }
 PERIODS = {7: "Last 7 days", 30: "Last 30 days", 90: "Last 90 days", 0: "All time"}
+# The busiest-times chart opens on the last week: recent enough to act on
+# (the stakeholder found 30 days too blurred to plan staffing from).
+DEFAULT_PERIOD = 7
 
 
 def clean_period(days, which):
@@ -199,8 +281,8 @@ def clean_period(days, which):
     try:
         days = int(days)
     except (TypeError, ValueError):
-        days = 30
-    return (days if days in PERIODS else 30), (which if which in DAY_FILTERS else "all")
+        days = DEFAULT_PERIOD
+    return (days if days in PERIODS else DEFAULT_PERIOD), (which if which in DAY_FILTERS else "all")
 
 
 def _period_start(days, today):
@@ -208,7 +290,7 @@ def _period_start(days, today):
     return None if not days else today - timedelta(days=days)
 
 
-def hourly_demand(days=30, which="all"):
+def hourly_demand(days=DEFAULT_PERIOD, which="all"):
     """How many bookings were running during each hour of the day.
 
     days:  how far back to look (0 means all time).
@@ -303,7 +385,7 @@ def deep_dive(kind, value, today=None, days=30, which="all"):
             JOIN resource_types t   ON t.type_id = r.type_id
             JOIN booking_statuses s ON s.status_id = b.status_id
             JOIN profiles p         ON p.user_id = b.user_id
-            WHERE s.code NOT IN ('pending', 'declined') AND {where}
+            WHERE s.code NOT IN ('pending', 'declined', 'blocked') AND {where}
             ORDER BY b.booking_date DESC, b.start_time""",
         params, fetch="all",
     )

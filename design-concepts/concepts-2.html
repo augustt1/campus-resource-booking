@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Campus Booking design concepts, round 2</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;700;800&family=Barlow:wght@400;500;600&family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,700;12..96,800&family=Inter:wght@400;500;600;700&family=Inter+Tight:wght@500;600;700&family=Special+Elite&family=Courier+Prime:wght@400;700&family=Libre+Caslon+Text:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#e9e9ec;font-family:system-ui,sans-serif;color:#111;padding:40px 0 80px}
+.label{width:1200px;margin:0 auto 14px;display:flex;align-items:baseline;gap:14px;font:600 13px/1.4 system-ui}
+.label b{font-size:22px;letter-spacing:-.3px;white-space:nowrap}
+.label span{color:#666;font-weight:400}
+.frame{width:1200px;margin:0 auto 70px;border-radius:14px;overflow:hidden;box-shadow:0 30px 60px -30px rgba(0,0,0,.35)}
+
+/* ======================= E. WAYFINDING ======================= */
+.e{background:#eef0ee;color:#151a17;font-family:'Barlow',sans-serif}
+.e nav{display:flex;align-items:center;background:#fff;border-bottom:1px solid #d6dad6;padding:0 30px;height:64px;gap:26px}
+.e .logo{display:flex;align-items:center;gap:10px;font:800 22px 'Barlow Condensed';letter-spacing:.5px;text-transform:uppercase}
+.e .logo i{width:30px;height:30px;border-radius:6px;background:#151a17;color:#fff;display:grid;place-items:center;font-style:normal;font-size:18px}
+.e nav a{font:600 15px 'Barlow Condensed';letter-spacing:1px;text-transform:uppercase;color:#68706b}
+.e nav a.on{color:#151a17;border-bottom:3px solid #151a17;padding-bottom:4px}
+.e .me{margin-left:auto;font-size:14px;color:#68706b}
+.e .wrap{display:grid;grid-template-columns:1fr 360px;gap:22px;padding:24px 30px 30px}
+.e .map{background:#fff;border-radius:10px;border:1px solid #d6dad6;padding:20px;position:relative}
+.e h1{font:800 40px/1 'Barlow Condensed';text-transform:uppercase;letter-spacing:.3px}
+.e .sub{color:#68706b;font-size:15px;margin:6px 0 16px}
+.e .plan{position:relative;height:420px;background:#f6f7f6;border-radius:6px;background-image:linear-gradient(#e4e7e4 1px,transparent 1px),linear-gradient(90deg,#e4e7e4 1px,transparent 1px);background-size:20px 20px}
+.e .bld{position:absolute;border:2.5px solid #151a17;border-radius:4px;background:#fff;padding:8px}
+.e .bld .tag{position:absolute;top:-14px;left:10px;font:700 13px 'Barlow Condensed';letter-spacing:1.5px;color:#fff;padding:2px 8px;border-radius:3px;text-transform:uppercase}
+.e .rooms{display:grid;gap:5px;height:100%}
+.e .rm{border-radius:3px;font:600 11px 'Barlow Condensed';letter-spacing:.5px;display:flex;align-items:flex-end;padding:4px 5px;color:#151a17;background:#eef0ee}
+.e .rm.busy{color:#fff}
+.e .rm.blk{background:repeating-linear-gradient(45deg,#c9cec9 0 4px,#eef0ee 4px 8px)}
+.e .path{position:absolute;border:3px dashed #9aa29c}
+.e .you{position:absolute;width:18px;height:18px;border-radius:50%;background:#151a17;border:4px solid #fff;box-shadow:0 0 0 2px #151a17}
+.e .key{display:flex;gap:18px;margin-top:14px;font-size:13px;color:#68706b}
+.e .key i{display:inline-block;width:12px;height:12px;border-radius:2px;vertical-align:-1px;margin-right:6px}
+.e .side{display:flex;flex-direction:column;gap:14px}
+.e .sign{border-radius:10px;padding:16px 18px;color:#fff}
+.e .sign small{font:700 12px 'Barlow Condensed';letter-spacing:2px;text-transform:uppercase;opacity:.8}
+.e .sign b{display:block;font:800 52px/1 'Barlow Condensed';margin-top:4px}
+.e .sign span{font-size:14px;opacity:.9}
+.e .list{background:#fff;border:1px solid #d6dad6;border-radius:10px;padding:14px 16px}
+.e .list h3{font:800 18px 'Barlow Condensed';text-transform:uppercase;letter-spacing:.5px;margin-bottom:8px}
+.e .li{display:grid;grid-template-columns:44px 1fr auto;gap:10px;align-items:center;padding:9px 0;border-top:1px solid #eceeec;font-size:14px}
+.e .code{font:800 13px 'Barlow Condensed';color:#fff;border-radius:4px;text-align:center;padding:5px 0;letter-spacing:.5px}
+.e .li small{display:block;color:#68706b;font-size:12px}
+.e .li em{font-style:normal;font:700 12px 'Barlow Condensed';letter-spacing:1px;text-transform:uppercase}
+
+/* ======================= F. RISO ZINE ======================= */
+.f{background:#f5f1e8;color:#1f3fd1;font-family:'Bricolage Grotesque',sans-serif;padding:26px 34px 34px;position:relative;
+   background-image:radial-gradient(rgba(31,63,209,.08) 1px,transparent 1.3px);background-size:6px 6px}
+.f nav{display:flex;align-items:center;gap:18px;border:3px solid #1f3fd1;border-radius:60px;padding:10px 12px 10px 22px;background:#f5f1e8}
+.f .logo{font-weight:800;font-size:24px;letter-spacing:-1px}
+.f .logo span{color:#ff4f8b;mix-blend-mode:multiply}
+.f nav a{font-weight:700;font-size:15px;padding:6px 14px;border-radius:30px}
+.f nav a.on{background:#ff4f8b;color:#f5f1e8}
+.f .me{margin-left:auto;background:#1f3fd1;color:#f5f1e8;border-radius:30px;padding:8px 16px;font-weight:700;font-size:14px}
+.f .top{display:grid;grid-template-columns:1.2fr 1fr;gap:26px;margin-top:26px;align-items:center}
+.f h1{font-size:96px;line-height:.86;font-weight:800;letter-spacing:-4px;position:relative}
+.f h1 .pk{color:#ff4f8b;mix-blend-mode:multiply;display:inline-block;transform:rotate(-3deg)}
+.f h1 .sh{position:absolute;left:5px;top:5px;color:#ff4f8b;opacity:.55;mix-blend-mode:multiply;z-index:0}
+.f .tilegrid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.f .tl{border:3px solid #1f3fd1;border-radius:20px;padding:14px 16px;background:#f5f1e8;position:relative}
+.f .tl:after{content:'';position:absolute;inset:6px -8px -8px 6px;border-radius:20px;background:#ff4f8b;mix-blend-mode:multiply;opacity:.75;z-index:-1}
+.f .tl b{display:block;font-size:56px;line-height:1;font-weight:800;letter-spacing:-2px}
+.f .tl small{font-weight:700;font-size:14px}
+.f .tl.pinkfill{background:#ff4f8b;color:#f5f1e8;border-color:#ff4f8b}
+.f .tl.pinkfill:after{background:#1f3fd1}
+.f .bottom{display:grid;grid-template-columns:1.25fr 1fr;gap:26px;margin-top:30px}
+.f .box{border:3px solid #1f3fd1;border-radius:22px;padding:18px 20px;background:#f5f1e8}
+.f h2{font-size:28px;font-weight:800;letter-spacing:-1px;margin-bottom:10px}
+.f .it{display:flex;align-items:center;gap:14px;padding:10px 0;border-top:2px dotted #1f3fd1;font-size:16px}
+.f .it .t{font-weight:800;width:110px}
+.f .it .w{flex:1}.f .it .w small{display:block;font-size:13px;opacity:.75}
+.f .stk{font-weight:800;font-size:12px;padding:5px 10px;border-radius:30px;transform:rotate(-2deg);white-space:nowrap}
+.f .stk.ok{background:#1f3fd1;color:#f5f1e8}.f .stk.no{background:#ff4f8b;color:#f5f1e8;transform:rotate(3deg)}.f .stk.later{border:2px solid #1f3fd1}.f .stk.blk{background:repeating-linear-gradient(45deg,#ff4f8b 0 4px,#f5f1e8 4px 8px);color:#1f3fd1;border:2px solid #1f3fd1}
+.f .squig{display:flex;align-items:flex-end;gap:12px;height:170px;margin-top:6px}
+.f .squig div{flex:1;background:#1f3fd1;border-radius:40px 40px 8px 8px;position:relative}
+.f .squig div:after{content:'';position:absolute;inset:-6px 6px 6px -6px;border-radius:40px 40px 8px 8px;background:#ff4f8b;mix-blend-mode:multiply;opacity:.7}
+.f .squig div.fut{background:transparent;border:3px dashed #1f3fd1}.f .squig div.fut:after{display:none}
+.f .cap{display:flex;gap:12px;font-weight:700;font-size:12px;margin-top:6px}.f .cap span{flex:1;text-align:center}
+
+/* ======================= G. HEATMAP STUDIO ======================= */
+.g{background:#fafafa;color:#0f172a;font-family:'Inter',sans-serif;display:grid;grid-template-columns:220px 1fr}
+.g aside{background:#fff;border-right:1px solid #eceef2;padding:22px 16px;min-height:760px}
+.g .logo{font:700 16px 'Inter Tight';display:flex;align-items:center;gap:9px;margin:0 6px 26px}
+.g .logo i{width:24px;height:24px;border-radius:7px;background:conic-gradient(#14b8a6 0 25%,#0ea5e9 0 50%,#6366f1 0 75%,#f59e0b 0)}
+.g aside a{display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:8px;font-size:14px;color:#475569;font-weight:500;margin-bottom:2px}
+.g aside a.on{background:#f1f5f9;color:#0f172a;font-weight:600}
+.g aside a b{margin-left:auto;background:#0f172a;color:#fff;border-radius:20px;font-size:11px;padding:1px 7px}
+.g aside .sec{font-size:11px;color:#94a3b8;font-weight:600;letter-spacing:.8px;text-transform:uppercase;margin:22px 10px 8px}
+.g main{padding:24px 30px}
+.g .head{display:flex;align-items:flex-end;justify-content:space-between}
+.g h1{font:700 28px 'Inter Tight';letter-spacing:-.6px}
+.g .head p{color:#64748b;font-size:14px;margin-top:4px}
+.g .seg{display:flex;background:#f1f5f9;border-radius:9px;padding:3px}
+.g .seg span{padding:6px 12px;font-size:13px;border-radius:7px;color:#475569;font-weight:500}
+.g .seg span.on{background:#fff;color:#0f172a;box-shadow:0 1px 2px rgba(15,23,42,.08)}
+.g .kp{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:20px 0}
+.g .k{background:#fff;border:1px solid #eceef2;border-radius:12px;padding:14px 16px}
+.g .k small{font-size:13px;color:#64748b}
+.g .k b{display:block;font:700 28px 'Inter Tight';margin-top:4px;letter-spacing:-.5px}
+.g .k .sp{height:28px;margin-top:6px}
+.g .card{background:#fff;border:1px solid #eceef2;border-radius:12px;padding:18px}
+.g h2{font:600 15px 'Inter Tight';display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
+.g h2 span{font:500 12px 'Inter';color:#94a3b8}
+.g .hm{display:grid;grid-template-columns:150px repeat(16,1fr);gap:3px;font-size:12px;align-items:center}
+.g .hm .rl{color:#334155;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.g .hm .c{height:24px;border-radius:4px}
+.g .hm .hl{font-size:10px;color:#94a3b8;text-align:center}
+.g .scale{display:flex;align-items:center;gap:6px;font-size:11px;color:#94a3b8;margin-top:12px}
+.g .scale i{width:18px;height:10px;border-radius:2px}
+.g .two{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px}
+.g .ins{display:flex;gap:12px;padding:10px 0;border-top:1px solid #f1f5f9;font-size:13.5px;color:#334155}
+.g .ins:first-of-type{border:0}
+.g .ins i{flex:none;width:8px;height:8px;border-radius:50%;margin-top:6px}
+
+/* ======================= H. CARD CATALOGUE ======================= */
+.h{background:#3b2a1e;color:#2b211a;font-family:'Courier Prime',monospace;padding:28px 34px 36px;
+   background-image:repeating-linear-gradient(90deg,rgba(255,255,255,.025) 0 2px,transparent 2px 9px)}
+.h nav{display:flex;gap:10px;align-items:flex-end}
+.h .drawer{background:#c9a36b;border-radius:6px 6px 0 0;padding:10px 18px 8px;font:700 13px 'Courier Prime';letter-spacing:1px;text-transform:uppercase;color:#3b2a1e;border:2px solid #a98550;border-bottom:none}
+.h .drawer.on{background:#f4ecd8;padding-bottom:14px}
+.h .drawer i{display:block;width:28px;height:6px;background:#3b2a1e;border-radius:3px;margin:0 auto 6px;opacity:.6}
+.h .brand{margin-right:auto;font:700 30px 'Libre Caslon Text';color:#f4ecd8;padding-bottom:10px}
+.h .brand i{font-weight:400;color:#c9a36b}
+.h .desk{background:#f4ecd8;border-radius:0 8px 8px 8px;padding:26px 28px;display:grid;grid-template-columns:1fr 1fr;gap:26px}
+.h .card{background:#fffdf6;border:1px solid #d9cdb2;border-radius:4px;padding:18px 20px 16px;position:relative;box-shadow:0 2px 0 #e5d9bd,0 4px 0 #efe5cc;
+   background-image:repeating-linear-gradient(#fffdf6 0 27px,#cfe0f0 27px 28px);background-position:0 46px}
+.h .card .holes{position:absolute;bottom:8px;left:50%;width:14px;height:14px;border-radius:50%;background:#f4ecd8;border:1px solid #d9cdb2;transform:translateX(-50%)}
+.h .card h2{font:700 21px 'Libre Caslon Text';border-bottom:2px solid #c0392b;padding-bottom:6px;margin-bottom:8px;display:flex;justify-content:space-between}
+.h .card h2 span{font:400 12px 'Courier Prime';color:#8a7a62;align-self:end}
+.h .line{display:grid;grid-template-columns:110px 1fr auto;font-size:14px;line-height:28px}
+.h .line .t{font-weight:700}
+.h .stp{font:700 11px 'Courier Prime';letter-spacing:1px;text-transform:uppercase;border:2px solid;padding:0 6px;line-height:20px;align-self:center;transform:rotate(-3deg);border-radius:3px}
+.h .stp.ok{color:#2e6b3b}.h .stp.no{color:#c0392b}.h .stp.later{color:#8a7a62}.h .stp.blk{color:#3b2a1e;background:#e8dcc0}
+.h .big{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.h .ix{background:#fffdf6;border:1px solid #d9cdb2;border-radius:4px;padding:12px 14px;box-shadow:0 2px 0 #e5d9bd}
+.h .ix small{font-size:12px;color:#8a7a62;text-transform:uppercase;letter-spacing:1px}
+.h .ix b{display:block;font:700 46px/1.05 'Libre Caslon Text';color:#2b211a}
+.h .ix.red b{color:#c0392b}
+.h .typed{font-family:'Special Elite',cursive;font-size:16px;line-height:28px;color:#2b211a}
+.h .due{display:grid;grid-template-columns:repeat(6,1fr);border:2px solid #2b211a;margin-top:12px;font-size:12px;text-align:center}
+.h .due div{border-right:1px solid #2b211a;padding:6px 0}
+.h .due div:last-child{border:0}
+.h .due b{display:block;font:700 24px 'Libre Caslon Text'}
+</style>
+</head>
+<body>
+
+<!-- ======================= E ======================= -->
+<div class="label"><b>E · Wayfinding</b><span>Campus signage and a live map. Each building gets its own sign colour, and the dashboard's hero is a floor plan showing which rooms are in use right now.</span></div>
+<div class="frame e" id="e">
+  <nav>
+    <div class="logo"><i>↗</i>Campus booking</div>
+    <a class="on">Today</a><a>Resources</a><a>Bookings</a><a>Availability</a><a>Reports</a>
+    <div class="me">Jordan Patel · Admin</div>
+  </nav>
+  <div class="wrap">
+    <div class="map">
+      <h1>Campus right now</h1>
+      <div class="sub">Wednesday 2 December, 10:42 · 7 of 35 resources in use</div>
+      <div class="plan">
+        <div class="path" style="left:250px;top:150px;width:180px;height:0;border-width:3px 0 0 0"></div>
+        <div class="path" style="left:430px;top:150px;width:0;height:120px;border-width:0 0 0 3px"></div>
+        <div class="bld" style="left:24px;top:34px;width:226px;height:230px"><span class="tag" style="background:#1d8a5b">Library</span>
+          <div class="rooms" style="grid-template-columns:repeat(3,1fr)">
+            <div class="rm busy" style="background:#1d8a5b">LIB-101</div><div class="rm">LIB-103</div><div class="rm busy" style="background:#1d8a5b">LIB-104</div>
+            <div class="rm">LIB-105</div><div class="rm busy" style="background:#1d8a5b">LIB-102</div><div class="rm">LIB-106</div>
+            <div class="rm">LIB-107</div><div class="rm">LIB-301</div><div class="rm busy" style="background:#1d8a5b">LIB-302</div>
+          </div>
+        </div>
+        <div class="bld" style="left:300px;top:200px;width:270px;height:190px"><span class="tag" style="background:#2563c9">Engineering</span>
+          <div class="rooms" style="grid-template-columns:repeat(4,1fr)">
+            <div class="rm busy" style="background:#2563c9">ENG-204</div><div class="rm">ENG-205</div><div class="rm">ENG-206</div><div class="rm">ENG-118</div>
+            <div class="rm">ENG-119</div><div class="rm">ENG-110</div><div class="rm busy" style="background:#2563c9">ENG-VR1</div><div class="rm">ENG-VR2</div>
+          </div>
+        </div>
+        <div class="bld" style="left:620px;top:40px;width:150px;height:150px"><span class="tag" style="background:#7c3aed">Business</span>
+          <div class="rooms" style="grid-template-columns:repeat(2,1fr)">
+            <div class="rm">BUS-110</div><div class="rm">BUS-015</div><div class="rm">BUS-016</div><div class="rm">—</div>
+          </div>
+        </div>
+        <div class="bld" style="left:620px;top:240px;width:150px;height:150px"><span class="tag" style="background:#e0661a">Media</span>
+          <div class="rooms" style="grid-template-columns:repeat(2,1fr)">
+            <div class="rm">KIT1</div><div class="rm blk">KIT2</div><div class="rm">PRJ2</div><div class="rm">POD1</div>
+          </div>
+        </div>
+        <div class="you" style="left:422px;top:141px"></div>
+      </div>
+      <div class="key"><span><i style="background:#1d8a5b"></i>In use (colour = building)</span><span><i style="background:#eef0ee;border:1px solid #c9cec9"></i>Free</span><span><i style="background:repeating-linear-gradient(45deg,#c9cec9 0 3px,#eef0ee 3px 6px)"></i>Out of use</span><span>● You are here</span></div>
+    </div>
+    <div class="side">
+      <div class="sign" style="background:#151a17"><small>Waiting for you</small><b>2</b><span>requests to approve or decline</span></div>
+      <div class="sign" style="background:#1d8a5b"><small>Busiest building</small><b>Library</b><span>4 of 9 rooms in use</span></div>
+      <div class="list">
+        <h3>Next up</h3>
+        <div class="li"><span class="code" style="background:#1d8a5b">LIB</span><span>Group Room 3<small>13:00–15:00 · Tanwir</small></span><em style="color:#68706b">Later</em></div>
+        <div class="li"><span class="code" style="background:#e0661a">MC</span><span>Camera Kit 2<small>14:00–17:00 · Maintenance</small></span><em style="color:#68706b">Out of use</em></div>
+        <div class="li"><span class="code" style="background:#7c3aed">BUS</span><span>Collaboration Hub 1<small>18:00–20:00 · Siddharth</small></span><em style="color:#68706b">Later</em></div>
+        <div class="li"><span class="code" style="background:#2563c9">ENG</span><span>AI Lab 1<small>10:00–12:00 · Nigar</small></span><em style="color:#c0392b">Not arrived</em></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ======================= F ======================= -->
+<div class="label"><b>F · Risograph zine</b><span>A student-made, printed-zine feel: two overprinted inks (blue and fluorescent pink), halftone dots and a chunky grotesk. Loud, playful and very memorable.</span></div>
+<div class="frame f" id="f">
+  <nav>
+    <div class="logo">campus<span>booking</span>!</div>
+    <a class="on">today</a><a>resources</a><a>bookings</a><a>availability</a><a>reports</a>
+    <span class="me">jordan · admin</span>
+  </nav>
+  <div class="top">
+    <h1>what's<br>happening<br><span class="pk">on campus</span></h1>
+    <div class="tilegrid">
+      <div class="tl pinkfill"><small>waiting for you</small><b>2</b><small>requests →</small></div>
+      <div class="tl"><small>in use now</small><b>7/35</b><small>5 checked in</small></div>
+      <div class="tl"><small>today</small><b>18</b><small>bookings</small></div>
+      <div class="tl"><small>last 7 days</small><b>23</b><small>up 4 on last week</small></div>
+    </div>
+  </div>
+  <div class="bottom">
+    <div class="box">
+      <h2>today's line-up</h2>
+      <div class="it"><span class="t">09–11</span><span class="w">Study Room A<small>LIB-101 · Alex Chen</small></span><span class="stk ok">checked in ✓</span></div>
+      <div class="it"><span class="t">10–12</span><span class="w">AI Lab 1<small>ENG-204 · Nigar</small></span><span class="stk no">not here yet!</span></div>
+      <div class="it"><span class="t">13–15</span><span class="w">Group Room 3<small>LIB-107 · Tanwir</small></span><span class="stk later">later</span></div>
+      <div class="it"><span class="t">14–17</span><span class="w">Camera Kit 2<small>MC-KIT2 · maintenance</small></span><span class="stk blk">out of use</span></div>
+    </div>
+    <div class="box">
+      <h2>bookings per week</h2>
+      <div class="squig"><div style="height:32%"></div><div style="height:47%"></div><div style="height:40%"></div><div style="height:62%"></div><div style="height:96%"></div><div class="fut" style="height:42%"></div></div>
+      <div class="cap"><span>26 oct</span><span>2 nov</span><span>9 nov</span><span>16 nov</span><span>23 nov</span><span>30 nov</span></div>
+    </div>
+  </div>
+</div>
+
+<!-- ======================= G ======================= -->
+<div class="label"><b>G · Heatmap studio</b><span>Clean, product-grade SaaS with a sidebar. The hero is a heatmap of every resource across the day, so you can see busy and empty spaces at a glance. Very data-first.</span></div>
+<div class="frame g" id="g">
+  <aside>
+    <div class="logo"><i></i>Campus Booking</div>
+    <a class="on">▦ Overview</a><a>◫ Resources</a><a>☰ Bookings <b>2</b></a><a>◷ Availability</a><a>▤ Reports</a>
+    <div class="sec">Admin</div>
+    <a>⊘ Blocked times</a><a>✓ Requests</a>
+    <div class="sec">Buildings</div>
+    <a><span style="width:8px;height:8px;border-radius:50%;background:#14b8a6"></span>Library</a>
+    <a><span style="width:8px;height:8px;border-radius:50%;background:#0ea5e9"></span>Engineering</a>
+    <a><span style="width:8px;height:8px;border-radius:50%;background:#6366f1"></span>Business School</a>
+    <a><span style="width:8px;height:8px;border-radius:50%;background:#f59e0b"></span>Media Centre</a>
+  </aside>
+  <main>
+    <div class="head">
+      <div><h1>Overview</h1><p>Wednesday 2 December · updated 10:42</p></div>
+      <div class="seg"><span>Today</span><span class="on">7 days</span><span>30 days</span><span>All time</span></div>
+    </div>
+    <div class="kp">
+      <div class="k"><small>In use now</small><b>7 <span style="font-size:15px;color:#94a3b8">/ 35</span></b><svg class="sp" viewBox="0 0 100 28" width="100%"><polyline fill="none" stroke="#14b8a6" stroke-width="2" points="0,24 15,20 30,22 45,12 60,14 75,6 100,9"/></svg></div>
+      <div class="k"><small>Bookings today</small><b>18</b><svg class="sp" viewBox="0 0 100 28" width="100%"><polyline fill="none" stroke="#0ea5e9" stroke-width="2" points="0,20 15,18 30,24 45,16 60,10 75,12 100,4"/></svg></div>
+      <div class="k"><small>Awaiting approval</small><b style="color:#d97706">2</b><svg class="sp" viewBox="0 0 100 28" width="100%"><polyline fill="none" stroke="#f59e0b" stroke-width="2" points="0,14 15,14 30,20 45,20 60,8 75,14 100,14"/></svg></div>
+      <div class="k"><small>No-show rate</small><b>6.2%</b><svg class="sp" viewBox="0 0 100 28" width="100%"><polyline fill="none" stroke="#6366f1" stroke-width="2" points="0,6 15,10 30,8 45,14 60,16 75,20 100,22"/></svg></div>
+    </div>
+    <div class="card">
+      <h2>When each resource is used <span>Last 7 days · 07:00–23:00</span></h2>
+      <div class="hm" id="hm"></div>
+      <div class="scale">Quiet <i style="background:#f1f5f9"></i><i style="background:#ccfbf1"></i><i style="background:#5eead4"></i><i style="background:#14b8a6"></i><i style="background:#0f766e"></i> Busy</div>
+    </div>
+    <div class="two">
+      <div class="card"><h2>What the data says <span>Auto-generated</span></h2>
+        <div class="ins"><i style="background:#14b8a6"></i><span><b>Study rooms</b> are a third of all bookings: the strongest case for more capacity.</span></div>
+        <div class="ins"><i style="background:#f59e0b"></i><span><b>23 of 35 resources</b> weren't booked this month. Candidates to convert.</span></div>
+        <div class="ins"><i style="background:#6366f1"></i><span>Peak is <b>14:00–16:00</b>. Schedule maintenance before 09:00.</span></div>
+      </div>
+      <div class="card"><h2>Next up <span>3 of 9</span></h2>
+        <div class="ins"><i style="background:#14b8a6"></i><span><b>13:00</b> Group Room 3 · Tanwir</span></div>
+        <div class="ins"><i style="background:#94a3b8"></i><span><b>14:00</b> Camera Kit 2 · out of use (maintenance)</span></div>
+        <div class="ins"><i style="background:#6366f1"></i><span><b>18:00</b> Collaboration Hub 1 · Siddharth</span></div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<!-- ======================= H ======================= -->
+<div class="label"><b>H · Card catalogue</b><span>A nod to the library: wooden drawers as tabs, index cards on lined paper, typewriter text and rubber stamps for statuses. Warm, nostalgic and on-theme.</span></div>
+<div class="frame h" id="h">
+  <nav>
+    <div class="brand">Campus <i>Booking</i></div>
+    <div class="drawer on"><i></i>Today</div><div class="drawer"><i></i>Resources</div><div class="drawer"><i></i>Bookings</div><div class="drawer"><i></i>Availability</div><div class="drawer"><i></i>Reports</div>
+  </nav>
+  <div class="desk">
+    <div class="card">
+      <h2>Today's register <span>Wed 2 Dec · J. Patel</span></h2>
+      <div class="line"><span class="t">09:00–11:00</span><span>Study Room A — A. Chen</span><span class="stp ok">Checked in</span></div>
+      <div class="line"><span class="t">10:00–12:00</span><span>AI Lab 1 — Nigar</span><span class="stp no">Not arrived</span></div>
+      <div class="line"><span class="t">13:00–15:00</span><span>Group Room 3 — Tanwir</span><span class="stp later">Later</span></div>
+      <div class="line"><span class="t">14:00–17:00</span><span>Camera Kit 2 — Maintenance</span><span class="stp blk">Out of use</span></div>
+      <div class="line"><span class="t">18:00–20:00</span><span>Collab. Hub 1 — Siddharth</span><span class="stp later">Later</span></div>
+      <div class="line"><span></span><span></span><span></span></div>
+      <div class="holes"></div>
+    </div>
+    <div>
+      <div class="big">
+        <div class="ix red"><small>Awaiting your decision</small><b>2</b></div>
+        <div class="ix"><small>In use now</small><b>7<span style="font-size:20px"> of 35</span></b></div>
+        <div class="ix"><small>Bookings today</small><b>18</b></div>
+        <div class="ix"><small>Last 7 days</small><b>23 <span style="font-size:18px;color:#2e6b3b">▲4</span></b></div>
+      </div>
+      <div class="card" style="margin-top:16px">
+        <h2>Librarian's note <span>auto-filed</span></h2>
+        <p class="typed">Study rooms account for a third of all bookings. Specialist equipment sits mostly on the shelf. Recommend converting one little-used space into a study room.</p>
+        <div class="due"><div>Mon<b>14</b></div><div>Tue<b>19</b></div><div>Wed<b>18</b></div><div>Thu<b>9</b></div><div>Fri<b>7</b></div><div>Sat<b>3</b></div></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const rows=["Study Room A","Study Room B","Silent Pod 1","Group Room 1","Group Room 3","Collab Hub 1","AI Lab 1","AI Lab 2","Computer Lab 1","Camera Kit 1","Camera Kit 2","VR Headset 1"];
+const busy=[[2,5,8,9,9,7,8,9,8,6,5,4,3,2,1,0],[1,3,6,7,8,6,7,8,7,5,4,3,2,1,0,0],[0,2,4,6,7,5,6,6,4,3,3,4,5,4,2,1],[0,1,3,5,6,4,8,9,7,4,2,1,1,0,0,0],[0,1,2,4,5,3,6,7,6,3,2,2,3,2,0,0],[0,0,1,2,3,2,3,4,3,2,4,6,5,3,1,0],[0,3,6,8,7,4,6,7,6,4,2,1,0,0,0,0],[0,1,3,4,4,2,3,4,3,2,1,0,0,0,0,0],[0,2,3,3,4,2,4,5,4,3,2,1,1,0,0,0],[0,0,0,1,2,1,2,3,2,1,0,0,0,0,0,0],[0,0,0,0,0,0,0,"x","x","x",0,0,0,0,0,0],[0,0,0,0,1,0,1,1,0,0,0,0,0,0,0,0]];
+const col=v=>v==="x"?"repeating-linear-gradient(45deg,#cbd5e1 0 3px,#f8fafc 3px 6px)":["#f1f5f9","#ccfbf1","#ccfbf1","#99f6e4","#5eead4","#5eead4","#2dd4bf","#14b8a6","#0d9488","#0f766e"][v];
+const hm=document.getElementById('hm');let h='<span></span>';
+for(let i=0;i<16;i++)h+=`<span class="hl">${i%2==0?String(7+i).padStart(2,'0'):''}</span>`;
+rows.forEach((r,ri)=>{h+=`<span class="rl">${r}</span>`;busy[ri].forEach(v=>h+=`<span class="c" style="background:${col(v)}"></span>`)});
+hm.innerHTML=h;
+</script>
+</body>
+</html>

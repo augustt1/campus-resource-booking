@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Campus Booking soft Bauhaus</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+:root{--paper:#f2ede3;--ink:#161616;--red:#e63027;--blue:#1f4bb8;--yel:#f6b800;
+  --red-t:#fbd9d4;--blue-t:#d6def3;--yel-t:#fdedb8;--card:#fbf8f2;--mute:#6b665c}
+body{background:#e9e9ec;padding:40px 0 80px;font-family:'Plus Jakarta Sans',sans-serif;color:var(--ink)}
+.d{width:1200px;margin:0 auto;border-radius:14px;overflow:hidden;background:var(--paper);padding:24px 32px 36px;box-shadow:0 30px 60px -30px rgba(0,0,0,.35)}
+nav{display:flex;align-items:center;gap:8px;background:var(--card);border-radius:999px;padding:8px 8px 8px 20px}
+.logo{font-weight:800;font-size:17px;margin-right:16px;display:flex;align-items:center;gap:6px}
+.logo .c{width:16px;height:16px;border-radius:50%;background:var(--red)}
+.logo .s{width:15px;height:15px;border-radius:3px;background:var(--blue)}
+.logo .t{width:0;height:0;border-left:9px solid transparent;border-right:9px solid transparent;border-bottom:15px solid var(--yel);margin-right:6px}
+nav a{padding:9px 16px;border-radius:999px;font-size:14px;font-weight:500;color:var(--mute)}
+nav a.on{background:var(--ink);color:#fff}
+.av{margin-left:auto;width:38px;height:38px;border-radius:50%;background:var(--red);display:grid;place-items:center;font-weight:700;font-size:14px;color:#fff}
+.bento{display:grid;grid-template-columns:repeat(12,1fr);gap:16px;margin-top:22px}
+.card{border-radius:28px;padding:24px;background:var(--card)}
+.hello{grid-column:span 7;grid-row:span 2;background:var(--ink);color:#fff;position:relative;overflow:hidden;min-height:336px}
+.hello h1{font-size:46px;line-height:1.05;font-weight:800;letter-spacing:-1.5px;max-width:430px}
+.hello p{color:#c9c2b6;margin-top:12px;font-size:16px;max-width:400px}
+.btns{display:flex;gap:10px;margin-top:22px}
+.btn{padding:12px 20px;border-radius:999px;font-weight:700;font-size:14px;background:var(--yel);color:var(--ink)}
+.btn.g{background:rgba(255,255,255,.12);color:#fff}
+.sun{position:absolute;right:-70px;bottom:-80px;width:300px;height:300px;border-radius:50%;background:var(--red)}
+.moon{position:absolute;right:130px;top:-48px;width:120px;height:120px;border-radius:50%;background:var(--blue)}
+.tri{position:absolute;right:46px;top:62px;width:0;height:0;border-left:34px solid transparent;border-right:34px solid transparent;border-bottom:58px solid var(--yel)}
+.mini{grid-column:span 5;display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.mini .card{padding:18px 20px;display:flex;flex-direction:column;justify-content:space-between;min-height:160px;position:relative;overflow:hidden}
+.k{font-size:13px;font-weight:600;color:var(--mute)}
+.v{font-size:44px;font-weight:800;letter-spacing:-1.5px;line-height:1}
+.v small{font-size:15px;font-weight:600;color:var(--mute);letter-spacing:0}
+.red{background:var(--red-t)}.blue{background:var(--blue-t)}.yel{background:var(--yel-t)}
+.mini .card .shape{position:absolute;right:16px;top:16px}
+.sched{grid-column:span 7}
+h2{font-size:20px;font-weight:800;letter-spacing:-.3px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:center}
+h2 span{font-size:13px;font-weight:600;color:#9a9285}
+.it{display:flex;align-items:center;gap:14px;padding:11px 12px;border-radius:18px;margin:0 -12px}
+.it:nth-child(odd){background:var(--paper)}
+.ic{width:42px;height:42px;border-radius:14px;display:grid;place-items:center;flex:none}
+.it .w{flex:1}.it .w b{display:block;font-size:15px}.it .w small{color:#8a8377;font-size:13px}
+.it .tm{font-weight:700;font-size:14px;color:#4c4840;width:110px}
+.ch{display:inline-flex;align-items:center;gap:7px;padding:6px 12px;border-radius:999px;font-size:12px;font-weight:700}
+.ch.ok{background:var(--blue-t);color:#14317a}.ch.no{background:var(--red-t);color:#97180f}.ch.later{background:var(--yel-t);color:#6b4f00}.ch.blk{background:#e4ded2;color:#3a372f}
+.sq{width:10px;height:10px;background:var(--blue);border-radius:2px}
+.ci{width:11px;height:11px;border-radius:50%;background:var(--red)}
+.tr{width:0;height:0;border-left:6px solid transparent;border-right:6px solid transparent;border-bottom:10px solid var(--yel)}
+.bk{width:10px;height:10px;border-radius:2px;background:var(--ink)}
+.big .sq{width:16px;height:16px;border-radius:3px}.big .ci{width:18px;height:18px}.big .tr{border-left-width:10px;border-right-width:10px;border-bottom-width:17px}.big .bk{width:16px;height:16px;border-radius:3px}
+.wk{grid-column:span 5}
+.wbars{display:flex;align-items:flex-end;gap:10px;height:190px;margin-top:8px}
+.wbars div{flex:1;border-radius:12px}
+.wbars div:nth-child(1){background:var(--blue-t)}.wbars div:nth-child(2){background:var(--red-t)}.wbars div:nth-child(3){background:var(--yel-t)}.wbars div:nth-child(4){background:var(--blue-t)}
+.wbars div.now{background:var(--red)}
+.wbars div.f{background:repeating-linear-gradient(135deg,#e4ded2 0 6px,var(--card) 6px 12px)}
+.wl{display:flex;gap:10px;font-size:11px;color:#9a9285;margin-top:8px;font-weight:600}.wl span{flex:1;text-align:center}
+</style>
+</head>
+<body>
+<div class="d" id="sb">
+  <nav>
+    <div class="logo"><span class="c"></span><span class="s"></span><span class="t"></span>campus booking</div>
+    <a class="on">Home</a><a>Resources</a><a>Bookings</a><a>Availability</a><a>Reports</a>
+    <div class="av">JP</div>
+  </nav>
+  <div class="bento">
+    <div class="card hello">
+      <div class="sun"></div><div class="moon"></div><div class="tri"></div>
+      <div style="position:relative">
+        <div style="font-size:14px;color:#c9c2b6;font-weight:600">Wednesday, 2 December</div>
+        <h1 style="margin-top:10px">Morning, Jordan. Campus is warming up.</h1>
+        <p>Seven spaces are in use and two people are waiting to hear back from you.</p>
+        <div class="btns"><span class="btn">Review 2 requests</span><span class="btn g">Block a resource</span></div>
+      </div>
+    </div>
+    <div class="mini">
+      <div class="card red"><span class="shape big"><i class="ci" style="display:block"></i></span><div class="k">In use now</div><div class="v">7<small> / 35</small></div></div>
+      <div class="card blue"><span class="shape big"><i class="sq" style="display:block"></i></span><div class="k">Today</div><div class="v">18<small> bookings</small></div></div>
+    </div>
+    <div class="mini">
+      <div class="card yel"><span class="shape big"><i class="tr" style="display:block"></i></span><div class="k">Last 7 days</div><div class="v">23<small> ▲4</small></div></div>
+      <div class="card"><span class="shape big"><i class="bk" style="display:block"></i></span><div class="k">Handed back</div><div class="v">6.5<small> hrs</small></div></div>
+    </div>
+    <div class="card sched">
+      <h2>Today's schedule <span>5 bookings</span></h2>
+      <div class="it"><div class="ic blue big"><i class="sq"></i></div><div class="w"><b>Study Room A</b><small>Library LIB-101 · Alex Chen</small></div><div class="tm">09:00–11:00</div><span class="ch ok"><i class="sq"></i>Checked in</span></div>
+      <div class="it"><div class="ic red big"><i class="ci"></i></div><div class="w"><b>AI Lab 1</b><small>Engineering ENG-204 · Nigar</small></div><div class="tm">10:00–12:00</div><span class="ch no"><i class="ci"></i>Not checked in</span></div>
+      <div class="it"><div class="ic yel big"><i class="tr"></i></div><div class="w"><b>Group Room 3</b><small>Library LIB-107 · Tanwir</small></div><div class="tm">13:00–15:00</div><span class="ch later"><i class="tr"></i>Later</span></div>
+      <div class="it"><div class="ic big" style="background:#e4ded2"><i class="bk"></i></div><div class="w"><b>Camera Kit 2</b><small>Media Centre MC-KIT2 · Maintenance</small></div><div class="tm">14:00–17:00</div><span class="ch blk"><i class="bk"></i>Out of use</span></div>
+    </div>
+    <div class="card wk">
+      <h2>Bookings per week <span>last 6</span></h2>
+      <div class="wbars"><div style="height:30%"></div><div style="height:45%"></div><div style="height:38%"></div><div style="height:60%"></div><div class="now" style="height:95%"></div><div class="f" style="height:40%"></div></div>
+      <div class="wl"><span>26 Oct</span><span>2 Nov</span><span>9 Nov</span><span>16 Nov</span><span>23 Nov</span><span>30 Nov</span></div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

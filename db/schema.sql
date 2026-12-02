@@ -44,7 +44,7 @@ create table if not exists profiles (
     first_name     text not null,
     last_name      text not null,
     role           text not null default 'student'
-                   check (role in ('student', 'staff')),
+                   check (role in ('student', 'staff', 'admin')),
     department_id  integer references departments (department_id),
     course         text,                                 -- students only; null for staff
     created_at     timestamptz not null default now()
@@ -88,27 +88,81 @@ create table if not exists bookings (
     checked_in    time,
     checked_out   time,
     booked_end    time,
+    booked_start  time,          -- original start, when someone checked in early to a free room
+    attendees     integer check (attendees > 0),   -- class size, for teaching spaces
 
     constraint bookings_end_after_start check (end_time > start_time),
 
     -- No double-booking, enforced by the database itself: two CONFIRMED
-    -- bookings for the same resource may not overlap in time. The app
+    -- bookings (or blocks) for the same resource may not overlap in time. The app
     -- also checks first so it can show a friendly message; this is the
     -- safety net if two people submit at the same moment.
     constraint bookings_no_overlap exclude using gist (
         resource_id with =,
         tsrange(booking_date + start_time, booking_date + end_time) with &&
-    ) where (status_id = 1)
+    ) where (status_id in (1, 7))
 );
 
 -- For a database created before check-in existed: add the columns.
 alter table bookings add column if not exists checked_in  time;
 alter table bookings add column if not exists checked_out time;
 alter table bookings add column if not exists booked_end  time;
+alter table bookings add column if not exists booked_start time;
+alter table bookings add column if not exists attendees integer check (attendees > 0);
+
+-- For a database created before blocks existed: make the no-overlap
+-- rule cover them too.
+alter table bookings drop constraint if exists bookings_no_overlap;
+alter table bookings add constraint bookings_no_overlap exclude using gist (
+    resource_id with =,
+    tsrange(booking_date + start_time, booking_date + end_time) with &&
+) where (status_id in (1, 7));
+
+-- For a database created before the admin role existed: allow it.
+alter table profiles drop constraint if exists profiles_role_check;
+alter table profiles add constraint profiles_role_check check (role in ('student', 'staff', 'admin'));
 
 create index if not exists idx_bookings_resource_date on bookings (resource_id, booking_date);
 create index if not exists idx_bookings_user          on bookings (user_id);
 create index if not exists idx_bookings_date          on bookings (booking_date);
+
+
+-- ---------------- Waitlist ----------------
+-- A queue for a slot that is already taken. When the slot frees (a
+-- cancellation, an early check-out, a removed block, a moved booking) the
+-- first person waiting is offered it for a few minutes; if they do not
+-- claim it, it goes to the next.
+create table if not exists waitlist (
+    wait_id        bigint generated always as identity primary key,
+    resource_id    integer not null references resources (resource_id) on delete cascade,
+    user_id        uuid not null references profiles (user_id) on delete cascade,
+    booking_date   date not null,
+    start_time     time not null,
+    end_time       time not null,
+    purpose        text not null default '',
+    status         text not null default 'waiting'
+                   check (status in ('waiting', 'offered', 'claimed', 'expired', 'left')),
+    created_at     timestamptz not null default now(),
+    offer_expires  timestamptz,
+    constraint waitlist_end_after_start check (end_time > start_time)
+);
+create index if not exists idx_waitlist_slot on waitlist (resource_id, booking_date, status);
+create index if not exists idx_waitlist_user on waitlist (user_id, status);
+
+
+-- ---------------- Activity log ----------------
+-- Who did what and when: bookings made, changed, cancelled, approved or
+-- declined, blocks, resource changes and sign-ins. Read by admins.
+create table if not exists activity_log (
+    log_id      bigint generated always as identity primary key,
+    at          timestamptz not null default now(),
+    actor_id    uuid references profiles (user_id) on delete set null,
+    action      text not null,               -- e.g. 'booking.cancelled'
+    details     text not null default '',
+    booking_id  bigint,
+    resource_id integer
+);
+create index if not exists idx_activity_at on activity_log (at desc);
 
 
 -- ---------------- Privacy: lock the tables down ----------------
@@ -122,6 +176,8 @@ alter table booking_statuses enable row level security;
 alter table profiles         enable row level security;
 alter table resources        enable row level security;
 alter table bookings         enable row level security;
+alter table activity_log     enable row level security;
+alter table waitlist         enable row level security;
 
 
 -- ---------------- Fixed reference data ----------------
@@ -131,10 +187,14 @@ insert into booking_statuses (status_id, code, label) values
     (2, 'completed', 'Completed'),
     (3, 'cancelled', 'Cancelled'),
     (4, 'no_show',   'No show'),
-    -- A request that needs staff approval, because the person already holds
-    -- another resource at that time. Only status 1 (confirmed) reserves a slot.
+    -- A request that needs an admin's approval, because the person already holds
+    -- another resource at that time or it belongs to another department.
+    -- Only status 1 (confirmed) reserves a slot.
     (5, 'pending',   'Awaiting approval'),
-    (6, 'declined',  'Declined')
+    (6, 'declined',  'Declined'),
+    -- An admin has taken the resource out of use (maintenance, an exam...).
+    -- It reserves the slot like a booking but is not counted as demand.
+    (7, 'blocked',   'Unavailable')
 on conflict (status_id) do nothing;
 
 -- The five kinds of resource named in the assessment scenario.
@@ -143,7 +203,10 @@ insert into resource_types (name, icon) values
     ('Computer Lab',             '💻'),
     ('Specialist Equipment',     '🎥'),
     ('Academic Support Session', '🎓'),
-    ('Group-Work Space',         '👥')
+    ('Group-Work Space',         '👥'),
+    -- Teaching spaces, booked by staff for lectures and classes.
+    ('Lecture Hall',             '🏛️'),
+    ('Classroom',                '🏫')
 on conflict (name) do nothing;
 
 insert into departments (name) values

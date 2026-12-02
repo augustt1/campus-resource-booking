@@ -10,7 +10,7 @@
 import logging
 import os
 import threading
-from datetime import date
+from datetime import date, datetime, timedelta
 
 import psycopg2
 from psycopg2 import errors
@@ -22,9 +22,13 @@ load_dotenv()
 
 logger = logging.getLogger(__name__)
 
-STATUSES = ("confirmed", "completed", "cancelled", "no_show", "pending", "declined")
+STATUSES = ("confirmed", "completed", "cancelled", "no_show", "pending", "declined", "blocked")
 STATUS_LABELS = {"confirmed": "Confirmed", "completed": "Completed", "cancelled": "Cancelled",
-                 "no_show": "No show", "pending": "Awaiting approval", "declined": "Declined"}
+                 "no_show": "No show", "pending": "Awaiting approval", "declined": "Declined",
+                 "blocked": "Unavailable"}
+# Admins do not book. They block a resource instead: it is out of use for
+# a reason (maintenance, an exam...) and nobody can book it then.
+BLOCK_REASONS = ("Maintenance", "Exam", "Timetabled teaching", "University event", "Other")
 # How many requests one person may have waiting for approval at once.
 MAX_PENDING_REQUESTS = 3
 # The campus is open all day, every day. Change these two numbers to
@@ -105,6 +109,25 @@ def _run(sql, params=None, fetch=None):
                 pool.putconn(con)
 
 
+def warm_up():
+    """Open the pool's kept connections and check they still work, so the
+    next sign-in or page does not wait for a handshake with Supabase.
+    Called once at start-up and then every minute in the background:
+    Supabase drops connections left idle, and reconnecting during a
+    sign-in is what made it slow."""
+    pool = _get_pool()
+    held = [pool.getconn() for _ in range(_POOL_KEEP)]   # take them all, so each one is checked
+    for i, con in enumerate(held):
+        try:
+            with con, con.cursor() as cur:
+                cur.execute("SELECT 1")
+        except psycopg2.Error:
+            pool.putconn(con, close=True)        # it had gone stale: swap in a fresh one
+            held[i] = pool.getconn()
+    for con in held:
+        pool.putconn(con)
+
+
 # ---------------- lookups ----------------
 def list_types():
     return _run("SELECT type_id, name, icon FROM resource_types ORDER BY name", fetch="all")
@@ -132,8 +155,10 @@ def get_profile(user_id):
 # ---------------- resources ----------------
 _RESOURCE_SELECT = """
     SELECT r.resource_id, r.resource_name, r.type_id, t.name AS resource_type, t.icon,
-           r.department_id, r.building, r.room_code, r.capacity, r.notes, r.is_active
+           r.department_id, d.name AS department,
+           r.building, r.room_code, r.capacity, r.notes, r.is_active
     FROM resources r JOIN resource_types t ON t.type_id = r.type_id
+    LEFT JOIN departments d ON d.department_id = r.department_id
 """
 
 
@@ -193,13 +218,17 @@ _BOOKING_SELECT = """
            to_char(b.checked_in, 'HH24:MI')  AS checked_in,
            to_char(b.checked_out, 'HH24:MI') AS checked_out,
            to_char(b.booked_end, 'HH24:MI')  AS booked_end,
+           to_char(b.booked_start, 'HH24:MI') AS booked_start, b.attendees, p.role AS user_role,
            r.resource_name, r.building, r.room_code, t.name AS resource_type, t.icon,
-           p.first_name || ' ' || p.last_name AS user_name, p.university_id
+           p.first_name || ' ' || p.last_name AS user_name, p.university_id,
+           rd.name AS resource_department, ud.name AS user_department
     FROM bookings b
     JOIN resources r        ON r.resource_id = b.resource_id
     JOIN resource_types t   ON t.type_id = r.type_id
     JOIN booking_statuses s ON s.status_id = b.status_id
     JOIN profiles p         ON p.user_id = b.user_id
+    LEFT JOIN departments rd ON rd.department_id = r.department_id
+    LEFT JOIN departments ud ON ud.department_id = p.department_id
 """
 
 
@@ -235,14 +264,26 @@ def bookings_on(day):
     )
 
 
+def bookings_between(first, last):
+    """Every booking, block and request from `first` to `last` (inclusive),
+    in time order, for the week calendar. Who may see what is decided by
+    the page, not here."""
+    return _run(
+        _BOOKING_SELECT + """ WHERE b.booking_date BETWEEN %s AND %s
+               AND s.code IN ('confirmed', 'completed', 'no_show', 'blocked', 'pending')
+             ORDER BY b.booking_date, b.start_time, r.resource_name""",
+        (first, last), fetch="all",
+    )
+
+
 def get_booking(bid):
     return _run(_BOOKING_SELECT + " WHERE b.booking_id = %s", (bid,), fetch="one")
 
 
 def has_clash(resource_id, booking_date, start_time, end_time, exclude_id=None):
-    """True if a confirmed booking for this resource overlaps the slot."""
+    """True if a confirmed booking or a block for this resource overlaps the slot."""
     q = """SELECT COUNT(*) AS n FROM bookings
-           WHERE resource_id = %s AND booking_date = %s AND status_id = 1
+           WHERE resource_id = %s AND booking_date = %s AND status_id IN (1, 7)
              AND NOT (end_time <= %s OR start_time >= %s)"""
     p = [resource_id, booking_date, start_time, end_time]
     if exclude_id is not None:
@@ -251,32 +292,53 @@ def has_clash(resource_id, booking_date, start_time, end_time, exclude_id=None):
     return _run(q, p, fetch="one")["n"] > 0
 
 
-def booked_resource_ids(booking_date, start_time, end_time):
+def booked_resource_ids(booking_date, start_time, end_time, exclude_id=None):
     """IDs of every resource with a confirmed booking overlapping the slot.
 
     Lets the booking form show which rooms are free at the chosen time,
-    in one query rather than one has_clash() call per resource."""
+    in one query rather than one has_clash() call per resource.
+    exclude_id leaves out one booking (the one being edited)."""
     rows = _run(
         """SELECT DISTINCT resource_id FROM bookings
-           WHERE booking_date = %s AND status_id = 1
-             AND NOT (end_time <= %s OR start_time >= %s)""",
-        (booking_date, start_time, end_time), fetch="all",
+           WHERE booking_date = %s AND status_id IN (1, 7)
+             AND NOT (end_time <= %s OR start_time >= %s)
+             AND (%s::bigint IS NULL OR booking_id <> %s::bigint)""",
+        (booking_date, start_time, end_time, exclude_id, exclude_id), fetch="all",
     )
     return {r["resource_id"] for r in rows}
 
 
-def create_booking(resource_id, user_id, booking_date, start_time, end_time, purpose, status="confirmed"):
-    """Create a booking. status="pending" makes it a request for staff to
-    approve instead. Returns False if the database's no-overlap rule
-    rejects it (someone took the slot a moment earlier)."""
-    if status not in ("confirmed", "pending"):
+def blocked_resources(booking_date, start_time, end_time):
+    """Resources an admin has blocked during the slot, with the reason:
+    {resource_id: "Maintenance: ..."}. The booking form shows these as
+    "Unavailable" rather than "Booked", so nobody thinks a person took them."""
+    rows = _run(
+        """SELECT resource_id, purpose FROM bookings
+           WHERE booking_date = %s AND status_id = 7
+             AND NOT (end_time <= %s OR start_time >= %s)
+           ORDER BY start_time""",
+        (booking_date, start_time, end_time), fetch="all",
+    )
+    out = {}
+    for r in rows:
+        out.setdefault(r["resource_id"], r["purpose"] or "Unavailable")
+    return out
+
+
+def create_booking(resource_id, user_id, booking_date, start_time, end_time, purpose, status="confirmed",
+                   attendees=None):
+    """Create a booking. status="pending" makes it a request for an admin to
+    approve instead; status="blocked" is an admin taking the resource out of
+    use. Returns False if the database's no-overlap rule rejects it
+    (someone took the slot a moment earlier)."""
+    if status not in ("confirmed", "pending", "blocked"):
         raise ValueError(f"A new booking cannot start as {status!r}")
     try:
         _run(
             """INSERT INTO bookings (resource_id, user_id, booking_date, start_time, end_time,
-                                     purpose, status_id)
-               VALUES (%s, %s, %s, %s, %s, %s, (SELECT status_id FROM booking_statuses WHERE code = %s))""",
-            (resource_id, user_id, booking_date, start_time, end_time, purpose, status),
+                                     purpose, status_id, attendees)
+               VALUES (%s, %s, %s, %s, %s, %s, (SELECT status_id FROM booking_statuses WHERE code = %s), %s)""",
+            (resource_id, user_id, booking_date, start_time, end_time, purpose, status, attendees),
         )
         return True
     except errors.ExclusionViolation:
@@ -297,6 +359,19 @@ def my_overlaps(user_id, booking_date, start_time, end_time):
              ORDER BY b.start_time""",
         (user_id, booking_date, start_time, end_time), fetch="all",
     )
+
+
+def count_mine_on(user_id, resource_id, booking_date, exclude_id=None):
+    """How many bookings and requests this person already has for one
+    resource on one day (not counting cancelled or declined ones), for
+    the per-day limit. exclude_id leaves out the booking being edited."""
+    return _run(
+        """SELECT COUNT(*) AS n FROM bookings
+           WHERE user_id = %s AND resource_id = %s AND booking_date = %s
+             AND status_id IN (1, 2, 4, 5)
+             AND (%s::bigint IS NULL OR booking_id <> %s::bigint)""",
+        (user_id, resource_id, booking_date, exclude_id, exclude_id), fetch="one",
+    )["n"]
 
 
 def count_pending(user_id):
@@ -332,13 +407,24 @@ def approve_booking(bid):
 # early ends the booking there and then, which frees the resource for
 # whoever wants it next. The rules for WHEN this is allowed live in
 # validation.py; these two functions only save the result.
-def check_in(bid, clock):
-    """Record the arrival time ('10:02'). False if it was not a confirmed
-    booking still waiting to be checked into."""
-    return _run(
-        """UPDATE bookings SET checked_in = %s
-           WHERE booking_id = %s AND status_id = 1 AND checked_in IS NULL""",
-        (clock, bid)) == 1
+def check_in(bid, clock, new_start=None):
+    """Record the arrival time ('10:02'). new_start is given when they arrive
+    early to a free room: the booking then starts from their arrival, so
+    nobody else can book that gap, and the original start is kept in
+    booked_start. False if it was not a confirmed booking still waiting to
+    be checked into, or the early minutes have just been booked by someone."""
+    try:
+        if new_start:
+            return _run(
+                """UPDATE bookings SET checked_in = %s, booked_start = start_time, start_time = %s
+                   WHERE booking_id = %s AND status_id = 1 AND checked_in IS NULL""",
+                (clock, new_start, bid)) == 1
+        return _run(
+            """UPDATE bookings SET checked_in = %s
+               WHERE booking_id = %s AND status_id = 1 AND checked_in IS NULL""",
+            (clock, bid)) == 1
+    except errors.ExclusionViolation:
+        return False
 
 
 def check_out(bid, clock, new_end=None):
@@ -354,6 +440,253 @@ def check_out(bid, clock, new_end=None):
         """UPDATE bookings SET checked_out = %s, status_id = 2
            WHERE booking_id = %s AND status_id = 1 AND checked_in IS NOT NULL AND checked_out IS NULL""",
         (clock, bid)) == 1
+
+
+def list_blocks():
+    """Every block from today on, soonest first."""
+    return _run(
+        _BOOKING_SELECT + """ WHERE s.code = 'blocked' AND b.booking_date >= %s
+             ORDER BY b.booking_date, b.start_time""",
+        (date.today(),), fetch="all",
+    )
+
+
+def update_booking(bid, resource_id, booking_date, start_time, end_time, purpose, status="confirmed",
+                   attendees=None):
+    """Change a booking's resource, date, times and purpose. status becomes
+    "pending" when the change now needs an admin's approval. Returns False
+    if the database's no-overlap rule refuses the new slot. Check-in
+    details are cleared, because it is now a different booking."""
+    if status not in ("confirmed", "pending"):
+        raise ValueError(f"An edited booking cannot become {status!r}")
+    try:
+        return _run(
+            """UPDATE bookings SET resource_id = %s, booking_date = %s, start_time = %s, end_time = %s,
+                      purpose = %s, status_id = (SELECT status_id FROM booking_statuses WHERE code = %s),
+                      attendees = %s, checked_in = NULL, checked_out = NULL, booked_end = NULL
+               WHERE booking_id = %s AND status_id IN (1, 5) AND checked_in IS NULL""",
+            (resource_id, booking_date, start_time, end_time, purpose, status, attendees, bid)) == 1
+    except errors.ExclusionViolation:
+        return False
+
+
+# ---------------- waitlist ----------------
+# A queue for a slot that is already taken. Rows go waiting -> offered ->
+# claimed, or waiting/offered -> expired or left. The rules for who may
+# join, and the offering itself, live in main.py; these only store it.
+MAX_WAITS = 3          # places one person may hold in waitlists at once
+
+_WAIT_SELECT = """
+    SELECT w.wait_id, w.resource_id, w.user_id::text AS user_id,
+           w.booking_date::text AS booking_date,
+           to_char(w.start_time, 'HH24:MI') AS start_time,
+           to_char(w.end_time, 'HH24:MI') AS end_time,
+           w.purpose, w.status, w.created_at,
+           to_char(w.offer_expires AT TIME ZONE 'Europe/London', 'HH24:MI') AS offer_until,
+           GREATEST(0, CEIL(EXTRACT(EPOCH FROM (w.offer_expires - now())) / 60))::int AS minutes_left,
+           r.resource_name, r.building, r.room_code, t.name AS resource_type,
+           p.first_name || ' ' || p.last_name AS user_name,
+           (SELECT COUNT(*) FROM waitlist o
+             WHERE o.resource_id = w.resource_id AND o.booking_date = w.booking_date
+               AND o.status IN ('waiting', 'offered') AND (o.created_at, o.wait_id) < (w.created_at, w.wait_id)
+               AND NOT (o.end_time <= w.start_time OR o.start_time >= w.end_time)) + 1 AS position
+    FROM waitlist w
+    JOIN resources r ON r.resource_id = w.resource_id
+    JOIN resource_types t ON t.type_id = r.type_id
+    JOIN profiles p ON p.user_id = w.user_id
+"""
+
+
+def join_waitlist(resource_id, user_id, booking_date, start_time, end_time, purpose=""):
+    """Add someone to the queue for a slot. Returns the new wait_id, or None
+    if they are already waiting for an overlapping slot on that resource."""
+    row = _run(
+        """INSERT INTO waitlist (resource_id, user_id, booking_date, start_time, end_time, purpose)
+           SELECT %s, %s, %s, %s, %s, %s
+           WHERE NOT EXISTS (
+               SELECT 1 FROM waitlist WHERE resource_id = %s AND user_id = %s AND booking_date = %s
+                 AND status IN ('waiting', 'offered') AND NOT (end_time <= %s OR start_time >= %s))
+           RETURNING wait_id""",
+        (resource_id, user_id, booking_date, start_time, end_time, purpose,
+         resource_id, user_id, booking_date, start_time, end_time), fetch="one")
+    return row["wait_id"] if row else None
+
+
+def get_wait(wait_id):
+    return _run(_WAIT_SELECT + " WHERE w.wait_id = %s", (wait_id,), fetch="one")
+
+
+def my_waitlist(user_id, active=True, limit=20):
+    """This person's places: active ones (waiting or offered) or past ones."""
+    statuses = ("waiting", "offered") if active else ("claimed", "expired", "left")
+    return _run(_WAIT_SELECT + """ WHERE w.user_id = %s AND w.status = ANY(%s)
+                ORDER BY w.booking_date, w.start_time LIMIT %s""",
+                (user_id, list(statuses), limit), fetch="all")
+
+
+def count_waits(user_id):
+    return _run("""SELECT COUNT(*) AS n FROM waitlist
+                   WHERE user_id = %s AND status IN ('waiting', 'offered') AND booking_date >= %s""",
+                (user_id, date.today()), fetch="one")["n"]
+
+
+def waiting_for(resource_id, booking_date):
+    """Everyone still waiting for this resource on this day, first in first."""
+    return _run(_WAIT_SELECT + """ WHERE w.resource_id = %s AND w.booking_date = %s AND w.status = 'waiting'
+                ORDER BY w.created_at, w.wait_id""", (resource_id, booking_date), fetch="all")
+
+
+def offer_overlaps(resource_id, booking_date, start_time, end_time):
+    """True if someone already holds a live offer for an overlapping slot."""
+    return _run("""SELECT COUNT(*) AS n FROM waitlist
+                   WHERE resource_id = %s AND booking_date = %s AND status = 'offered'
+                     AND offer_expires > now() AND NOT (end_time <= %s OR start_time >= %s)""",
+                (resource_id, booking_date, start_time, end_time), fetch="one")["n"] > 0
+
+
+def make_offer(wait_id, minutes):
+    return _run("""UPDATE waitlist SET status = 'offered', offer_expires = now() + make_interval(mins => %s)
+                   WHERE wait_id = %s AND status = 'waiting'""", (minutes, wait_id)) == 1
+
+
+def set_wait_status(wait_id, status, only_if=("waiting", "offered")):
+    return _run("UPDATE waitlist SET status = %s WHERE wait_id = %s AND status = ANY(%s)",
+                (status, wait_id, list(only_if))) == 1
+
+
+def expire_offers():
+    """Close offers nobody claimed in time, and places for slots that have
+    ended. Returns the (resource_id, booking_date) pairs whose offer lapsed,
+    so the next person in that queue can be offered the slot."""
+    lapsed = _run("""UPDATE waitlist SET status = 'expired'
+                     WHERE status = 'offered' AND offer_expires <= now()
+                     RETURNING resource_id, booking_date::text AS booking_date""", fetch="all")
+    _run("""UPDATE waitlist SET status = 'expired'
+            WHERE status IN ('waiting', 'offered')
+              AND (booking_date < %s OR (booking_date = %s AND end_time <= %s))""",
+         (date.today(), date.today(), datetime.now().strftime("%H:%M")))
+    return {(r["resource_id"], r["booking_date"]) for r in lapsed}
+
+
+def offers_for(user_id):
+    """Live offers this person can claim right now."""
+    return _run(_WAIT_SELECT + """ WHERE w.user_id = %s AND w.status = 'offered' AND w.offer_expires > now()
+                ORDER BY w.offer_expires""", (user_id,), fetch="all")
+
+
+def waitlist_demand(days=30, limit=10):
+    """Which resources people queued for most: evidence of unmet demand."""
+    return _run("""SELECT r.resource_name AS label, COUNT(*) AS value,
+                          COUNT(*) FILTER (WHERE w.status = 'claimed') AS claimed
+                   FROM waitlist w JOIN resources r ON r.resource_id = w.resource_id
+                   WHERE w.created_at >= now() - make_interval(days => %s)
+                   GROUP BY r.resource_name ORDER BY value DESC, label LIMIT %s""",
+                (days, limit), fetch="all")
+
+
+def all_waiting():
+    """Every live place in every queue, for admins."""
+    return _run(_WAIT_SELECT + """ WHERE w.status IN ('waiting', 'offered')
+                ORDER BY w.booking_date, w.start_time, w.created_at""", fetch="all")
+
+
+# ---------------- activity log ----------------
+# A record of who did what: bookings made, changed, cancelled, approved,
+# blocks, resource changes and sign-ins. Admins read it on the Activity
+# page, so every decision can be checked afterwards (fairness, and
+# accountability for admin power).
+ACTIVITY_KINDS = {
+    "booking": "Bookings", "request": "Requests", "block": "Blocks",
+    "resource": "Resources", "signin": "Sign-ins",
+}
+
+
+def log_activity(actor_id, action, details="", booking_id=None, resource_id=None):
+    """Record one action, e.g. ("booking.cancelled", "Study Room A, Thu 3 Dec 09:00-11:00").
+    Never lets a logging problem stop the action itself."""
+    try:
+        _run("""INSERT INTO activity_log (actor_id, action, details, booking_id, resource_id)
+                VALUES (%s, %s, %s, %s, %s)""",
+             (actor_id, action, details[:500], booking_id, resource_id))
+    except psycopg2.Error:
+        logger.warning("Could not write to the activity log (%s).", action)
+
+
+def list_activity(kind="", search="", limit=200):
+    """Most recent first. kind: one of ACTIVITY_KINDS; search: part of a name or detail."""
+    q = """SELECT a.log_id, to_char(a.at AT TIME ZONE 'Europe/London', 'YYYY-MM-DD HH24:MI') AS at,
+                  a.action, a.details, a.booking_id,
+                  COALESCE(p.first_name || ' ' || p.last_name, 'System') AS actor,
+                  COALESCE(p.role, 'automatic') AS actor_role
+           FROM activity_log a LEFT JOIN profiles p ON p.user_id = a.actor_id WHERE TRUE"""
+    params = []
+    if kind in ACTIVITY_KINDS:
+        q += " AND split_part(a.action, '.', 1) = %s"
+        params.append(kind)
+    if search:
+        q += " AND (a.details ILIKE %s OR (p.first_name || ' ' || p.last_name) ILIKE %s)"
+        params += [f"%{search}%", f"%{search}%"]
+    q += " ORDER BY a.at DESC, a.log_id DESC LIMIT %s"
+    params.append(limit)
+    return _run(q, params, fetch="all")
+
+
+# ---------------- no-shows ----------------
+# A confirmed booking nobody has checked into NO_SHOW_AFTER minutes after
+# it started is released: it becomes a no-show, and if it is still running
+# it now ends there and then, so the rest of the slot is free for others
+# (and the waitlist). The original end is kept in booked_end.
+NO_SHOW_AFTER = 15
+
+_RELEASED = """RETURNING booking_id, resource_id, user_id::text AS user_id, booking_date::text AS booking_date,
+                         (SELECT r.resource_name FROM resources r WHERE r.resource_id = bookings.resource_id)
+                             AS resource_name,
+                         to_char(start_time, 'HH24:MI') AS start_time,
+                         to_char(COALESCE(booked_end, end_time), 'HH24:MI') AS booked_until,
+                         to_char(end_time, 'HH24:MI') AS end_time"""
+
+
+def release_no_shows(now=None, after=NO_SHOW_AFTER):
+    """Release today's bookings that nobody checked into in time. Returns
+    the released rows (to log them and offer the slots to the waitlist)."""
+    now = now or datetime.now()
+    clock = now.strftime("%H:%M")
+    cutoff = (now - timedelta(minutes=after)).strftime("%H:%M")
+    if now.hour * 60 + now.minute < after:
+        return []                                   # nothing today can be 15 minutes late yet
+    # Still running: end it now, so the rest of the slot is free.
+    running = _run(
+        """UPDATE bookings SET status_id = 4, booked_end = end_time, end_time = %s
+           WHERE booking_date = %s AND status_id = 1 AND checked_in IS NULL
+             AND start_time <= %s AND end_time > %s AND start_time < %s
+           """ + _RELEASED,
+        (clock, now.date(), cutoff, clock, clock), fetch="all")
+    # Already over: just record that nobody came.
+    over = _run(
+        """UPDATE bookings SET status_id = 4
+           WHERE booking_date = %s AND status_id = 1 AND checked_in IS NULL
+             AND start_time <= %s AND end_time <= %s
+           """ + _RELEASED,
+        (now.date(), cutoff, clock), fetch="all")
+    return running + over
+
+
+def mark_no_show(bid, now=None):
+    """An admin marks one booking as a no-show (it must have started and not
+    been checked into). Frees the rest of the slot if it is still running.
+    Returns the released row, or None."""
+    now = now or datetime.now()
+    clock = now.strftime("%H:%M")
+    row = _run(
+        """UPDATE bookings SET status_id = 4,
+                  booked_end = CASE WHEN booking_date = %(today)s AND end_time > %(clock)s THEN end_time END,
+                  end_time = CASE WHEN booking_date = %(today)s AND end_time > %(clock)s
+                                  THEN %(clock)s::time ELSE end_time END
+           WHERE booking_id = %(bid)s AND status_id = 1 AND checked_in IS NULL
+             AND (booking_date < %(today)s OR (booking_date = %(today)s AND start_time < %(clock)s))
+           """ + _RELEASED,
+        {"today": now.date(), "clock": clock, "bid": bid}, fetch="one")
+    return row
 
 
 def set_booking_status(bid, status):
@@ -373,9 +706,10 @@ def slots_on(d):
         """SELECT b.resource_id,
                   to_char(b.start_time, 'HH24:MI') AS start_time,
                   to_char(b.end_time, 'HH24:MI') AS end_time,
-                  p.first_name || ' ' || p.last_name AS user_name
+                  p.first_name || ' ' || p.last_name AS user_name,
+                  b.status_id = 7 AS blocked, b.purpose
            FROM bookings b JOIN profiles p ON p.user_id = b.user_id
-           WHERE b.booking_date = %s AND b.status_id = 1
+           WHERE b.booking_date = %s AND b.status_id IN (1, 7)
            ORDER BY b.start_time""",
         (d,), fetch="all",
     )
@@ -391,7 +725,7 @@ def slots_for(resource_id, d):
                   to_char(b.end_time, 'HH24:MI') AS end_time,
                   p.first_name || ' ' || p.last_name AS user_name
            FROM bookings b JOIN profiles p ON p.user_id = b.user_id
-           WHERE b.resource_id = %s AND b.booking_date = %s AND b.status_id = 1
+           WHERE b.resource_id = %s AND b.booking_date = %s AND b.status_id IN (1, 7)
            ORDER BY b.start_time""",
         (resource_id, d), fetch="all",
     )
