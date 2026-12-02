@@ -2228,3 +2228,46 @@ def test_profile_menu_does_not_repeat_my_bookings(client, sign_in_as, monkeypatc
     menu = main.to_xml(main.ui.ProfileMenu(person))
     assert "My bookings" not in menu and "Account" in menu and "Help and privacy" in menu
     assert 'href="/bookings"' in main.to_xml(main.ui.NavBar(person, "/"))   # still in the top bar
+
+
+# ---- Week view cap: busy days show 8, the rest behind "+N more" / Expand ----
+
+def _busy_day(n, day=None):
+    base = _cal_rows()[1]
+    day = day or TOMORROW
+    return [{**base, "booking_id": 100 + i, "resource_id": 200 + i, "resource_name": f"Room {i}",
+             "booking_date": day, "start_time": f"{8 + i // 2:02d}:{30 * (i % 2):02d}",
+             "end_time": f"{9 + i // 2:02d}:{30 * (i % 2):02d}"} for i in range(n)]
+
+
+def test_a_busy_day_shows_eight_and_offers_the_rest(client, sign_in_as, dash, monkeypatch):
+    sign_in_as(ADMIN)
+    monkeypatch.setattr(main, "bookings_between", lambda a, b: _busy_day(12))
+    page = client.get(f"/?cal=1&view=week&from={TOMORROW}").text
+    assert page.count("mc-more-item") == 4 + page.count(".mc-more-item")      # 4 hidden entries (plus CSS)
+    assert "+4 more" in page and "Expand calendar" in page and "Collapse calendar" in page
+
+
+def test_a_quiet_week_has_no_cap_or_expand_button(client, sign_in_as, dash, monkeypatch):
+    sign_in_as(ADMIN)
+    monkeypatch.setattr(main, "bookings_between", lambda a, b: _busy_day(8))
+    page = client.get(f"/?cal=1&view=week&from={TOMORROW}").text
+    assert 'class="mc-day-more' not in page and 'mc-expand"' not in page and 'mc-more-item"' not in page
+
+
+def test_today_starts_at_what_is_on_now():
+    today = date.today().isoformat()
+    rows = _busy_day(12, day=today)
+    now = main.datetime.combine(date.today(), main.datetime.min.time()).replace(hour=11, minute=10)
+    shown = main._cal_shown(list(range(12)), rows, today, now=now)
+    # Rows 0-4 ended by 11:10, so the day would open at row 5; it starts at row 4
+    # instead so that a full 8 still show (rows 4-11).
+    assert shown == set(range(4, 12))
+    early = now.replace(hour=9, minute=40)                  # rows 0-1 over: opens at row 2
+    assert main._cal_shown(list(range(12)), rows, today, now=early) == set(range(2, 10))
+    late = now.replace(hour=23)
+    assert main._cal_shown(list(range(12)), rows, today, now=late) == set(range(4, 12))   # the last 8
+    blocked = [{**rows[0], "status": "blocked", "start_time": "00:00", "end_time": "23:59"}] + rows[1:]
+    assert main._cal_shown(list(range(12)), blocked, today, now=now) == set(range(4, 12))   # a block is not "now"
+    other = main._cal_shown(list(range(12)), _busy_day(12), today, now=now)
+    assert other == set(range(8))                                                   # other days: the first 8

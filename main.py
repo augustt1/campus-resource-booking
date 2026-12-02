@@ -1002,6 +1002,24 @@ def _next_line(session):
                cls="hero-next" + (" ready" if buttons else ""))
 
 
+CAL_DAY_CAP = 8      # bookings shown per day in the week view before "+N more"
+
+
+def _cal_shown(entries, bookings, today_iso, cap=CAL_DAY_CAP, now=None):
+    """Which entries a day shows before "+N more": the first `cap`. For today,
+    start at the first booking still to finish, so the column shows what is
+    on now and next rather than what is already over."""
+    if len(entries) <= cap:
+        return set(range(len(entries)))
+    start = 0
+    if bookings and bookings[0]["booking_date"] == today_iso:
+        # (an all-day out-of-use block does not count: it is "on" all day)
+        start = next((i for i, b in enumerate(bookings)
+                      if b["status"] != "blocked" and not _has_ended(b, now)), len(bookings))
+        start = max(0, min(start, len(entries) - cap))
+    return set(range(start, start + cap))
+
+
 def _my_calendar(session, st):
     user = current_user(session)
     staff, admin = is_staff(session), is_admin(session)
@@ -1060,15 +1078,24 @@ def _my_calendar(session, st):
                              cls="rp-input mc-building", aria_label="Building",
                              data_fragment_base=f"/calendar/mine?{base}"))
 
+    capped_week = False
     if st["view"] == "week":
         cols = []
         for d in days:
             iso = d.isoformat()
             # Admins see a whole campus a day, so entries stay short (who is on hover and in the panel).
-            entries = [_cal_entry(b, user, staff, admin, compact=admin)
-                       for b in sorted(by_day.get(iso, []), key=lambda x: x["start_time"])]
+            day_bookings = sorted(by_day.get(iso, []), key=lambda x: x["start_time"])
+            entries = [_cal_entry(b, user, staff, admin, compact=admin) for b in day_bookings]
             entries += [_cal_wait(w) for w in waits_by_day.get(iso, [])]
             count = len(by_day.get(iso, []))
+            # A busy day shows CAL_DAY_CAP entries; the rest are marked "more"
+            # and hidden until the day, or the whole week, is expanded.
+            shown = _cal_shown(entries, day_bookings, today.isoformat())
+            hidden = len(entries) - len(shown)
+            for i, e in enumerate(entries):
+                if i not in shown:
+                    e.attrs["class"] = e.attrs.get("class", "") + " mc-more-item"
+            capped_week = capped_week or hidden > 0
             cls = "mc-col" + (" today" if d == today else "") + (" weekend" if d.weekday() >= 5 else "") \
                 + (" past" if d < today else "")
             cols.append(Div(
@@ -1076,9 +1103,17 @@ def _my_calendar(session, st):
                     Span(f"{count}", cls="mc-count", title=f"{count} on this day") if admin and count else None,
                     cls="mc-head"),
                 Div(*entries, cls="mc-items") if entries else Div("Free", cls="mc-free"),
+                Button(Span(f"+{hidden} more", cls="when-closed"), Span("Show less", cls="when-open"),
+                       type="button", cls="mc-day-more", aria_expanded="false",
+                       aria_label=f'Show all {len(entries)} on {d.strftime("%A %d %B")}') if hidden else None,
                 new_link(d) if d >= today else None,
                 cls=cls))
         body = Div(*cols, cls="mc-week" + (" campus" if admin else ""))
+        if capped_week:
+            # One switch for the whole week; the choice is kept on this computer.
+            body = Div(body, Div(Button(Span("Expand calendar", cls="when-closed"), Span("Collapse calendar", cls="when-open"),
+                                        type="button", cls="btn btn-ghost btn-sm mc-expand", aria_expanded="false"),
+                                 cls="mc-expand-row"))
     else:
         cells = []
         counts = {iso: len([b for b in bs if b["status"] in ("confirmed", "completed", "no_show")])

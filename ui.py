@@ -654,6 +654,17 @@ box-shadow:inset 0 0 0 1px #8a8478;}
 .mc-week.campus .mc-item{flex-wrap:wrap;row-gap:0;}
 .mc-week.campus .mc-what{white-space:normal;overflow:visible;flex-basis:100%;line-height:1.25;font-size:12px;}
 .btn-plus{display:inline-block;vertical-align:middle;margin:0 7px 0 0;position:relative;top:-2px;}
+/* Week view cap: hidden entries, the per-day "+N more" and the Expand switch. */
+html:not(.cal-expanded) .mc-col:not(.open) .mc-more-item{display:none;}
+.mc-day-more{align-self:stretch;border:1px dashed var(--border);background:transparent;border-radius:8px;padding:5px 7px;
+font:700 12px/1.2 inherit;font-family:inherit;color:var(--muted);cursor:pointer;text-align:left;}
+.mc-day-more:hover{border-color:var(--dark);color:var(--dark);}
+.mc-day-more .when-open,.mc-col.open .mc-day-more .when-closed{display:none;}
+.mc-col.open .mc-day-more .when-open{display:inline;}
+html.cal-expanded .mc-day-more{display:none;}
+.mc-expand-row{display:flex;justify-content:center;margin-top:12px;}
+.mc-expand .when-open,html.cal-expanded .mc-expand .when-closed{display:none;}
+html.cal-expanded .mc-expand .when-open{display:inline;}
 /* Campus at a glance (admin dashboard): the four figures, then "Needs you",
    the jobs to sort out. Words only break between words, never at a hyphen. */
 .glance-dot{display:inline-block;flex:none;width:9px;height:9px;border-radius:50%;background:#8a8478;}
@@ -1999,6 +2010,36 @@ CAL_ROW = 30          # pixels per hour: compact, so a working day fits on one s
 ALL_DAY_MINUTES = 12 * 60   # a booking or block this long goes in the all-day strip
 
 CALENDAR_JS = r"""
+// Week view: busy days show their first few bookings. "+N more" opens one
+// day; "Expand calendar" opens the whole week and is remembered on this
+// computer. The class sits on <html>, so it survives the calendar being
+// redrawn when you move between weeks.
+(function () {
+  var root = document.documentElement;
+  try { if (localStorage.getItem('calExpanded') === '1') root.classList.add('cal-expanded'); } catch (e) {}
+  function sync() {
+    var on = root.classList.contains('cal-expanded');
+    document.querySelectorAll('.mc-expand').forEach(function (b) { b.setAttribute('aria-expanded', on ? 'true' : 'false'); });
+  }
+  document.addEventListener('click', function (e) {
+    var all = e.target.closest('.mc-expand');
+    if (all) {
+      var on = root.classList.toggle('cal-expanded');
+      try { localStorage.setItem('calExpanded', on ? '1' : '0'); } catch (err) {}
+      document.querySelectorAll('.mc-col.open').forEach(function (c) { c.classList.remove('open'); });
+      sync();
+      if (!on) { var cal = document.getElementById('mycal'); if (cal && cal.getBoundingClientRect().top < 0) cal.scrollIntoView(); }
+      return;
+    }
+    var day = e.target.closest('.mc-day-more');
+    if (day) {
+      var col = day.closest('.mc-col');
+      var open = col.classList.toggle('open');
+      day.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+  });
+  document.addEventListener('DOMContentLoaded', sync);
+})();
 document.addEventListener('DOMContentLoaded', function () {
   var cal = document.querySelector('.wcal');
   if (!cal) return;
