@@ -156,7 +156,7 @@ def get_profile(user_id):
 _RESOURCE_SELECT = """
     SELECT r.resource_id, r.resource_name, r.type_id, t.name AS resource_type, t.icon,
            r.department_id, d.name AS department,
-           r.building, r.room_code, r.capacity, r.notes, r.is_active
+           r.building, r.room_code, r.capacity, r.notes, r.is_active, r.floor, r.features
     FROM resources r JOIN resource_types t ON t.type_id = r.type_id
     LEFT JOIN departments d ON d.department_id = r.department_id
 """

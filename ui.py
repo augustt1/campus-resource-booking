@@ -10,20 +10,17 @@ from fasthtml.common import *
 # who block resources rather than book them).
 NAV = [
     ("/", "Dashboard", "all"),
-    ("Book", "all", [
-        ("/find", "Find a space", "all"),
-        ("/availability", "Availability", "all"),
-        ("/resources", "Resources", "all"),
-    ]),
+    ("/book", "Book a room", "all"),
     ("Bookings", "all", [
         ("/bookings", "Upcoming and history", "all"),
-        ("/bookings/new", "New booking", "member"),
         ("/waitlist", "Waitlist", "all"),
+        ("/resources", "Room displays", "staff"),
         ("/blocks/new", "Block a resource", "admin"),
     ]),
     ("Manage", "admin", [
         ("/requests", "Requests", "admin"),
         ("/blocks", "Blocked times", "admin"),
+        ("/resources", "Rooms", "admin"),
         ("/activity", "Activity log", "admin"),
     ]),
     ("/reports", "Reports", "admin"),
@@ -40,6 +37,7 @@ NAV_ICONS = {
     "/reports": '<path d="M3 21h18"/><rect x="5" y="12" width="3" height="6" rx="1"/><rect x="10.5" y="7" width="3" height="11" rx="1"/>'
                 '<rect x="16" y="3" width="3" height="15" rx="1"/>',
     "/find": '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+    "/book": '<path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>',
     "/availability": '<rect x="3" y="4" width="18" height="17" rx="3"/><path d="M16 2v4M8 2v4M3 10h18"/>'
                      '<path d="M8 14h.01M12 14h.01M16 14h.01M8 17.5h.01M12 17.5h.01"/>',
     "/resources": '<path d="M3 21V8l9-5 9 5v13"/><path d="M9 21v-6h6v6"/><path d="M3 21h18"/>',
@@ -54,7 +52,8 @@ NAV_ICONS = {
 
 
 def _may_see(who, role):
-    return who == "all" or (who == "admin" and role == "admin") or (who == "member" and role != "admin")
+    return (who == "all" or (who == "admin" and role == "admin") or (who == "member" and role != "admin")
+            or (who == "staff" and role == "staff"))
 
 
 def NavBar(user, active):
@@ -465,6 +464,158 @@ box-shadow:inset 0 0 0 1px rgba(0,0,0,.06);transition:transform .1s ease,box-sha
 .cal-toggle a{padding:7px 16px;border-radius:999px;font-size:14px;font-weight:600;color:var(--muted);}
 .cal-toggle a[aria-current=true]{background:var(--primary);color:#fff;}
 .cal-more{font-size:13px;color:var(--muted);margin-top:10px;}
+#room-info{position:fixed;inset:0;z-index:60;}
+.ri-backdrop{position:absolute;inset:0;background:rgba(20,20,20,.35);opacity:0;transition:opacity .18s ease;}
+.ri-panel{position:absolute;top:0;right:0;bottom:0;width:min(440px,100vw);background:#fff;overflow-y:auto;
+box-shadow:-18px 0 44px rgba(0,0,0,.18);transform:translateX(100%);transition:transform .18s cubic-bezier(.2,.8,.2,1);}
+#room-info.open .ri-backdrop{opacity:1;} #room-info.open .ri-panel{transform:none;}
+@media(prefers-reduced-motion:reduce){.ri-panel,.ri-backdrop{transition:none;}}
+.ri{padding:22px 24px 28px;}
+.ri-head{display:flex;gap:12px;align-items:flex-start;}
+.ri-swatch{flex:none;width:12px;height:44px;border-radius:5px;}
+.ri-icon{flex:none;width:44px;height:44px;border-radius:12px;display:grid;place-items:center;font-size:22px;background:var(--bg);}
+.ri-head h2{margin:0;font-size:22px;letter-spacing:-.4px;line-height:1.2;}
+.ri-where{font-size:13px;color:var(--muted);margin-top:2px;}
+.ri-close{margin-left:auto;border:0;background:transparent;font-size:24px;line-height:1;cursor:pointer;color:var(--muted);
+padding:2px 8px;border-radius:8px;}
+.ri-close:hover{background:var(--bg);color:var(--dark);}
+.ri-status{display:flex;gap:6px;margin:14px 0 4px;}
+.ri-notes{margin:10px 0 0;font-size:15px;}
+.ri-facts{display:grid;grid-template-columns:120px 1fr;margin:16px 0 0;}
+.ri-facts dt,.ri-facts dd{margin:0;padding:9px 0;border-top:1px solid var(--border);font-size:14px;}
+.ri-facts dt{color:var(--muted);font-weight:600;font-size:13px;}
+.ri-section{margin-top:20px;}
+.ri-section h3{font-size:14px;margin:0 0 8px;text-transform:uppercase;letter-spacing:.6px;color:var(--muted);}
+.ri-chips{display:flex;flex-wrap:wrap;gap:6px;}
+.ri-chip{font-size:12px;font-weight:600;padding:5px 10px;border-radius:999px;background:var(--bg);border:1px solid var(--border);}
+.ri-today{list-style:none;margin:0;padding:0;font-size:14px;}
+.ri-today li{padding:7px 0;border-top:1px solid var(--border);}
+.ri-time{display:inline-block;width:104px;font-weight:700;font-variant-numeric:tabular-nums;}
+.ri-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:22px;}
+.ri-map{display:flex;align-items:center;justify-content:center;gap:7px;width:100%;margin-top:10px;}
+.ri-mapframe{position:relative;height:220px;border-radius:14px;overflow:hidden;border:1px solid var(--border);background:var(--bg);}
+.ri-mapframe iframe{position:absolute;inset:0;width:100%;height:100%;border:0;}
+.ri-foot{font-size:12px;color:var(--muted);margin:10px 0 0;}
+.rp-card{padding-bottom:28px;}
+.rp [hidden]{display:none!important;}
+.mycal{transition:opacity .15s ease;} .mycal.loading{opacity:.55;}
+.mc-next{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 14px;border-radius:12px;background:var(--bg);
+font-size:14px;margin-bottom:14px;}
+.mc-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;}
+.mc-bar .spacer{flex:1;}
+.mc-title{margin:0 0 0 6px;font-size:18px;letter-spacing:-.3px;}
+.mc-views{margin:0;}
+.mc-extras{margin-bottom:12px;}
+.mc-building{height:34px;}
+.mc-shape{display:inline-block;flex:none;width:10px;height:10px;background:var(--dark);}
+.mc-shape.sq{border-radius:2px;background:#1f4bb8;}
+.mc-shape.tri{width:11px;background:#f6b800;clip-path:polygon(50% 0,100% 100%,0 100%);}
+.mc-shape.ci{border-radius:50%;background:#e63027;}
+.mc-shape.blk{background:repeating-linear-gradient(135deg,#6b665c 0 2px,transparent 2px 4px);outline:1px solid #6b665c;}
+.mc-shape.ring{border-radius:50%;background:transparent;box-shadow:inset 0 0 0 2px #1f4bb8;}
+.mc-week{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px;}
+@media(max-width:860px){.mc-week{grid-template-columns:repeat(2,minmax(0,1fr));}}
+.mc-col{position:relative;border:1px solid var(--border);border-radius:12px;padding:8px;min-height:120px;
+display:flex;flex-direction:column;gap:6px;}
+.mc-col.weekend{background:rgba(0,0,0,.025);}
+.mc-col.today{box-shadow:inset 0 0 0 2px #e63027;}
+.mc-col.past{opacity:.7;}
+.mc-head{display:flex;align-items:baseline;gap:6px;}
+.mc-dow{font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;}
+.mc-num{font-size:16px;font-weight:800;}
+.mc-count{margin-left:auto;font-size:11px;font-weight:700;background:var(--bg);border-radius:999px;padding:1px 7px;}
+.mc-items,.mc-daylist{display:flex;flex-direction:column;gap:4px;}
+.mc-item{display:flex;align-items:center;gap:6px;width:100%;min-width:0;padding:5px 7px;border:1px solid var(--border);
+border-radius:8px;background:#fff;color:var(--dark);font:500 12px/1.2 inherit;font-family:inherit;text-align:left;
+cursor:pointer;text-decoration:none;}
+.mc-item:hover{border-color:var(--dark);}
+.mc-time{font-weight:700;font-variant-numeric:tabular-nums;flex:none;}
+.mc-what{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;}
+.mc-who{margin-left:auto;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:45%;}
+.mc-item.s-pending{border-style:dashed;}
+.mc-item.s-no_show,.mc-item.s-completed{opacity:.65;}
+.mc-item.s-blocked{background:repeating-linear-gradient(135deg,#efe9de 0 6px,#f8f5ef 6px 12px);}
+.mc-free{font-size:12px;color:var(--muted);}
+.mc-add{margin-top:auto;align-self:flex-start;width:26px;height:26px;display:grid;place-items:center;border-radius:8px;
+border:1px dashed var(--border);color:var(--muted);font-weight:700;text-decoration:none;}
+.mc-add:hover{border-color:var(--dark);color:var(--dark);}
+.mc-month{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;}
+.mc-dowh{font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;padding:0 4px;}
+.mc-cell{border:1px solid var(--border);border-radius:10px;padding:6px;min-height:84px;display:flex;flex-direction:column;
+gap:3px;min-width:0;}
+.mc-cell.out{opacity:.4;}
+.mc-cell.weekend{background:rgba(0,0,0,.025);}
+.mc-cell.today{box-shadow:inset 0 0 0 2px #e63027;}
+.mc-cell.chosen{box-shadow:inset 0 0 0 2px var(--dark);}
+.mc-cell .mc-item{padding:3px 5px;font-size:11px;}
+.mc-daylink{font-weight:800;font-size:13px;text-decoration:none;color:var(--dark);align-self:flex-start;
+padding:1px 6px;border-radius:6px;}
+.mc-daylink:hover{background:var(--bg);}
+.mc-more{font-size:11px;color:var(--muted);font-weight:600;}
+.mc-cell.heat1{background:#e8eefb;} .mc-cell.heat2{background:#c9d6f4;} .mc-cell.heat3{background:#a3b8eb;}
+.mc-cell.heat4{background:#7d98e0;}
+.mc-heatnum{font-size:12px;font-weight:700;}
+.mc-mark{display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:700;}
+.mc-dayview{margin-top:14px;padding-top:12px;border-top:1px solid var(--border);}
+@media(max-width:700px){.mc-cell{min-height:56px;}.mc-cell .mc-item,.mc-more{display:none;}}
+.book-card{padding:18px 20px;margin-bottom:18px;}
+.book-bar{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;align-items:end;}
+.book-bar .field:last-child{grid-column:span 2;}
+@media(max-width:600px){.book-bar .field:last-child{grid-column:auto;}}
+.book-actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;margin-top:14px;}
+.book-actions .btn{height:40px;display:inline-flex;align-items:center;}
+.book-quick,.book-again{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:14px;}
+.book-again{margin:0 0 16px;}
+.bq-label{font-size:13px;font-weight:700;color:var(--muted);margin-right:2px;}
+.bq-label:not(:first-child){margin-left:10px;}
+.bl-list{display:grid;gap:8px;}
+.bl-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:12px;align-items:center;
+padding:10px 12px;border:1px solid var(--border);border-radius:12px;}
+.bl-row.best{border-color:var(--primary);box-shadow:inset 0 0 0 1px var(--primary);}
+.bl-row.busy{opacity:.7;}
+.bl-name{font-weight:700;font-size:15px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
+.bl-meta{font-size:12px;color:var(--muted);}
+.bl-state{text-align:right;}
+.bl-note{font-size:12px;color:var(--muted);margin-top:3px;white-space:nowrap;}
+.bl-act{justify-content:flex-end;flex-wrap:nowrap;}
+@media(max-width:700px){.bl-row{grid-template-columns:auto minmax(0,1fr);}.bl-state{text-align:left;}
+.bl-act{grid-column:1/-1;justify-content:flex-start;}}
+.book-room{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:14px;border:1px solid var(--border);
+border-radius:14px;margin-bottom:18px;}
+.bc-name{font-weight:800;font-size:18px;letter-spacing:-.3px;}
+.rp-tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:12px;}
+.rp-input{height:38px;padding:0 12px;border:1px solid var(--border);border-radius:10px;background:#fff;color:var(--dark);
+font:500 14px/1 inherit;font-family:inherit;}
+.rp-search{flex:1 1 240px;min-width:0;}
+.rp-building{flex:0 1 200px;}
+.rp-fits{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);font-weight:600;}
+.rp-people{width:72px;}
+.rp-toggle{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;cursor:pointer;}
+.rp-views{display:inline-flex;margin-left:auto;background:var(--bg);border:1px solid var(--border);border-radius:999px;padding:3px;}
+.rp-view{border:0;background:transparent;padding:6px 12px;border-radius:999px;font:600 13px/1 inherit;font-family:inherit;
+color:var(--muted);cursor:pointer;}
+.rp-view[aria-pressed=true]{background:var(--primary);color:#fff;}
+.rp-more{margin-top:8px;border:1px dashed var(--border);background:transparent;border-radius:10px;width:100%;padding:8px;
+font:600 13px/1 inherit;font-family:inherit;color:var(--dark);cursor:pointer;}
+.rp-more:hover{background:var(--bg);}
+.rp-hidden{font-size:13px;color:var(--muted);margin-top:4px;}
+.rp-showtaken{border:0;background:transparent;color:var(--dark);font:600 13px/1 inherit;font-family:inherit;
+text-decoration:underline;cursor:pointer;padding:0;}
+.rp-cap{display:none;}
+.rp.list .rp-grid{grid-template-columns:1fr;gap:6px;}
+.rp.list .rp-card{align-items:center;gap:10px;padding:8px 12px;}
+.rp.list .rp-icon{width:30px;height:30px;font-size:15px;border-radius:8px;}
+.rp.list .rp-text{display:flex;flex-wrap:wrap;align-items:baseline;column-gap:12px;row-gap:2px;}
+.rp.list .rp-name{font-size:14px;}
+.rp.list .rp-detail,.rp.list .rp-rule:not(.approval){display:none;}
+.rp.list .rp-cap{display:inline;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;}
+.rp.list .rp-rule.approval,.rp.list .rp-why{margin-top:0;}
+.rp.list .rp-info{position:static;order:5;}
+@media(max-width:600px){.rp-views{margin-left:0;}}
+.info-btn{margin-top:6px;}
+.rp-info{position:absolute;right:10px;bottom:8px;border:0;background:transparent;color:var(--muted);font:600 12px/1 inherit;
+font-family:inherit;cursor:pointer;padding:4px 6px;border-radius:6px;text-decoration:underline;}
+.rp-info:hover{color:var(--dark);background:var(--bg);}
 .code-label{display:block;font-size:13px;font-weight:600;margin-bottom:6px;}
 .code-input{width:220px;height:72px;padding:0 18px;border:2px solid var(--dark);border-radius:16px;background:#fff;
 font:800 40px/1 inherit;font-family:inherit;letter-spacing:18px;text-align:center;font-variant-numeric:tabular-nums;}
@@ -663,6 +814,22 @@ T .wcal-day{border-left-color:var(--line);background-image:linear-gradient(to bo
 T .wcal-dh{border-bottom-color:var(--line);}
 T .wcal-dh.today b{background:var(--red);}
 T .wcal-ev{border-radius:8px;}
+T .mc-next{background:var(--paper);border-radius:16px;}
+T .mc-col,T .mc-cell{border-color:transparent;background:var(--paper);border-radius:16px;}
+T .mc-col.weekend,T .mc-cell.weekend{background:#ebe5d9;}
+T .mc-item{background:var(--card);border-color:var(--line);}
+T .mc-cell.heat1{background:#e0e6f4;} T .mc-cell.heat2{background:var(--blue-t);} T .mc-cell.heat3{background:#a9b8e3;}
+T .mc-cell.heat4{background:#7f96d4;}
+T .book-card{border-radius:28px;}
+T .bl-row,T .book-room{background:var(--paper);border-color:transparent;border-radius:18px;}
+T .bl-row.best{background:var(--yel-t);box-shadow:inset 0 0 0 2px var(--ink);}
+T .rp-input{background:var(--card);border-color:var(--line);border-radius:999px;}
+T .rp-views{background:var(--card);border-color:var(--line);}
+T .rp-view[aria-pressed=true]{background:var(--ink);}
+T .rp-more{border-color:var(--line);border-radius:14px;}
+T .ri-panel{background:var(--card);border-radius:28px 0 0 28px;}
+T .ri-icon,T .ri-chip{background:var(--paper);border-color:var(--line);}
+T .ri-facts dt,T .ri-facts dd,T .ri-today li{border-top-color:var(--line);}
 T .wcal-adl,T .wcal-ad{border-color:var(--line);}
 T .cal-toggle{background:var(--card);border-color:var(--line);}
 T .cal-toggle a[aria-current=true]{background:var(--ink);}
@@ -741,6 +908,26 @@ D .wcal-closed{background:repeating-linear-gradient(135deg,rgba(255,255,255,.05)
 D .wcal-ev.blocked{background:repeating-linear-gradient(135deg,#3a3632 0 6px,#2a2724 6px 12px)!important;color:#d8d1c4!important;}
 D .cal-dialog dt,D .cal-dialog dd{border-top-color:var(--d-line);}
 D .cal-dialog::backdrop{background:rgba(0,0,0,.6);}
+D .ri-panel{background:var(--d-card);color:var(--d-text);}
+D .mc-next{background:var(--d-raised);}
+D .mc-col,D .mc-cell{background:var(--d-raised);border-color:var(--d-line);}
+D .mc-col.weekend,D .mc-cell.weekend{background:#232120;}
+D .mc-item{background:var(--d-card);color:var(--d-text);border-color:var(--d-line);}
+D .mc-daylink{color:var(--d-text);}
+D .mc-cell.heat1{background:#1f2741;} D .mc-cell.heat2{background:#253160;} D .mc-cell.heat3{background:#2c3d7c;}
+D .mc-cell.heat4{background:#344a99;}
+D .mc-item.s-blocked{background:repeating-linear-gradient(135deg,#3a3632 0 6px,#2a2724 6px 12px);}
+D .bl-row,D .book-room{background:var(--d-raised);border-color:var(--d-line);}
+D .bl-row.best{background:#2d2614;box-shadow:inset 0 0 0 2px var(--d-text);}
+D .rp-input{background:var(--d-raised);color:var(--d-text);border-color:var(--d-line);}
+D .rp-views{background:var(--d-card);border-color:var(--d-line);}
+D .rp-view[aria-pressed=true]{background:var(--d-text);color:var(--d-page);}
+D .rp-more{border-color:var(--d-line);color:var(--d-text);}
+D .rp-more:hover{background:var(--d-raised);}
+D .rp-showtaken{color:var(--d-text);}
+D .ri-icon,D .ri-chip{background:var(--d-raised);border-color:var(--d-line);}
+D .ri-facts dt,D .ri-facts dd,D .ri-today li{border-top-color:var(--d-line);}
+D .ri-close:hover,D .rp-info:hover{background:var(--d-raised);color:var(--d-text);}
 D .empty h4{color:var(--d-text);}
 D .find-card.best{background:#2d2614;box-shadow:inset 0 0 0 2px var(--d-text);}
 D .dp-day.out,D .dp-day:disabled{color:#55555d;}
@@ -1082,7 +1269,68 @@ document.addEventListener('DOMContentLoaded', function () {
       g.querySelector('.count').textContent = open + ' of ' + all + ' free';
     });
     summary.textContent = free + ' of ' + cards.length + ' free at this time';
+    apply();
   }
+
+  // ---- search, filters, layout and short groups ----
+  var GROUP_LIMIT = 6;
+  var tools = rp.querySelector('.rp-tools');
+  var search = rp.querySelector('.rp-search'), building = rp.querySelector('.rp-building');
+  var people = rp.querySelector('.rp-people'), freeOnly = rp.querySelector('.rp-freeonly');
+  var hiddenBox = rp.querySelector('.rp-hidden'), noMatch = rp.querySelector('.rp-nomatch');
+  var state = { type: '', expanded: {} };
+  function apply() {
+    var q = (search.value || '').trim().toLowerCase();
+    var b = building.value, n = Number(people.value) || 0, onlyFree = freeOnly.checked;
+    var hiddenTaken = 0, shown = 0;
+    groups.forEach(function (g) {
+      var visible = [];
+      g.querySelectorAll('.rp-card').forEach(function (c) {
+        var chosen = c.querySelector('input').checked;
+        var ok = (!state.type || state.type === g.dataset.type) &&
+                 (!q || c.dataset.search.indexOf(q) !== -1) &&
+                 (!b || c.dataset.building === b) &&
+                 (!n || Number(c.dataset.capacity) >= n);
+        if (ok && onlyFree && c.classList.contains('taken')) { hiddenTaken++; ok = false; }
+        if (chosen) ok = true;                          // never hide what you picked
+        c.hidden = !ok;
+        if (ok) visible.push(c);
+      });
+      var limit = (state.expanded[g.dataset.type] || q || state.type) ? Infinity : GROUP_LIMIT;
+      visible.forEach(function (c, i) { if (i >= limit && !c.querySelector('input').checked) c.hidden = true; });
+      var more = g.querySelector('.rp-more');
+      more.hidden = visible.length <= limit;
+      more.textContent = 'Show all ' + visible.length + ' ' + g.dataset.type.toLowerCase() + 's';
+      g.hidden = visible.length === 0;
+      shown += visible.length;
+    });
+    hiddenBox.hidden = !(onlyFree && hiddenTaken);
+    hiddenBox.querySelector('.rp-hidden-text').textContent =
+      hiddenTaken + (hiddenTaken === 1 ? ' resource is' : ' resources are') + ' booked or closed at this time and hidden. ';
+    noMatch.hidden = shown > 0;
+  }
+  [search, building, people, freeOnly].forEach(function (el) {
+    el.addEventListener('input', apply); el.addEventListener('change', apply);
+  });
+  rp.querySelectorAll('.rp-more').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      state.expanded[btn.closest('.rp-group').dataset.type] = true; apply();
+    });
+  });
+  hiddenBox.querySelector('.rp-showtaken').addEventListener('click', function () { freeOnly.checked = false; apply(); });
+  // Keep Enter in the search box from submitting the booking form.
+  search.addEventListener('keydown', function (e) { if (e.key === 'Enter') e.preventDefault(); });
+
+  // List (compact) or Cards (the earlier layout); remembered in this browser.
+  var views = rp.querySelectorAll('.rp-view');
+  function setView(v) {
+    rp.classList.toggle('list', v === 'list');
+    views.forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.view === v)); });
+    try { localStorage.setItem('rpView', v); } catch (e) {}
+  }
+  views.forEach(function (b) { b.addEventListener('click', function () { setView(b.dataset.view); }); });
+  try { setView(localStorage.getItem('rpView') || 'list'); } catch (e) { setView('list'); }
+  tools.hidden = false;
 
   // Each card carries its resource's opening hours and longest booking
   // (data-open, data-close, data-max), so times that break them grey it out.
@@ -1162,10 +1410,11 @@ document.addEventListener('DOMContentLoaded', function () {
   chips.forEach(function (chip) {
     chip.addEventListener('click', function () {
       chips.forEach(function (c) { c.setAttribute('aria-pressed', String(c === chip)); });
-      var type = chip.dataset.type;
-      groups.forEach(function (g) { g.hidden = !!type && g.dataset.type !== type; });
+      state.type = chip.dataset.type;
+      apply();
     });
   });
+  apply();
 });
 """
 
@@ -1342,6 +1591,7 @@ def ResourcePicker(resources, selected="", booked=(), name="resource_id",
     for r in resources:
         groups.setdefault(r["resource_type"], []).append(r)
     free_total = sum(1 for r in resources if r["resource_id"] not in booked)
+    buildings = sorted({r["building"] for r in resources if r["building"]})
 
     def card(r):
         rid = r["resource_id"]
@@ -1354,25 +1604,36 @@ def ResourcePicker(resources, selected="", booked=(), name="resource_id",
         where = [where[0], " ", where[1]] if len(where) == 2 else where
         seats = f'Up to {r["capacity"]} people' if r["capacity"] > 1 else ""
         detail = " · ".join(x for x in (seats, r["notes"]) if x)
+        search = " ".join(str(x) for x in (r["resource_name"], r["building"], r["room_code"], r["resource_type"],
+                                           r.get("features") or "", r.get("notes") or "", r.get("department") or "")).lower()
         return Label(
             Input(type="radio", name=name, value=str(r["resource_id"]), required=True,
                   checked=(str(r["resource_id"]) == str(selected) and not taken), disabled=taken),
             Span(r["icon"], cls="rp-icon", aria_hidden="true"),
             Span(Div(r["resource_name"], cls="rp-name"),
                  Div(*where, cls="rp-meta") if where else None,
-                 Div(detail, cls="rp-meta") if detail else None,
+                 Span(f'{r["capacity"]} seats', cls="rp-cap") if r["capacity"] > 1 else None,
+                 Div(detail, cls="rp-meta rp-detail") if detail else None,
                  Div(rule.summary, cls="rp-rule") if rule and limits else None,
                  Div(f'{r.get("department")} · needs admin approval', cls="rp-rule approval")
                  if rid in approval else None,
                  Div(f"Out of use: {unavailable[rid]}" if rid in unavailable else "", cls="rp-why"),
                  cls="rp-text"),
             Span(why, cls="rp-state", title=unavailable.get(rid)),
+            Button("More info", type="button", cls="rp-info", data_info=str(rid),
+                   aria_label=f'More information about {r["resource_name"]}'),
             cls="rp-card taken" if taken else "rp-card",
             data_open=f"{rule.open_hour:02d}:00" if rule and limits else None,
             data_close=f"{rule.close_hour:02d}:00" if rule and limits else None,
             data_max=f"{rule.max_hours:g}" if rule and limits else None,
             data_approval="1" if rid in approval else None,
+            data_search=search, data_building=r["building"] or "", data_capacity=str(r["capacity"]),
         )
+
+    def best_first(r):
+        """Within a type: your own department's first (no approval needed),
+        then the smallest that holds a group, then by name."""
+        return (r["resource_id"] in approval, r["capacity"], r["resource_name"])
 
     sections = []
     # Biggest groups first, so the most commonly needed kinds are at the top.
@@ -1382,18 +1643,36 @@ def ResourcePicker(resources, selected="", booked=(), name="resource_id",
         sections.append(Div(
             Div(Span(rtype),
                 Span(f"{free} of {len(items)} free", cls="count"), cls="rp-group-head"),
-            Div(*[card(r) for r in items], cls="rp-grid"),
+            Div(*[card(r) for r in sorted(items, key=best_first)], cls="rp-grid"),
+            Button("Show all", type="button", cls="rp-more", hidden=True),
             cls="rp-group", data_type=rtype,
         ))
     chips = [Button("All", type="button", cls="chip", data_type="", aria_pressed="true")] + [
         Button(rtype, type="button", cls="chip", data_type=rtype, aria_pressed="false") for rtype, _ in ordered]
+    # Search and filters (shown once the page's JavaScript is running).
+    tools = Div(
+        Input(type="search", cls="rp-input rp-search", placeholder="Search rooms, buildings, equipment…",
+              aria_label="Search resources"),
+        Select(Option("All buildings", value=""), *[Option(b, value=b) for b in buildings],
+               cls="rp-input rp-building", aria_label="Building"),
+        Label("Fits", Input(type="number", min=1, max=999, cls="rp-input rp-people", placeholder="any",
+                            aria_label="Number of people"), "people", cls="rp-fits"),
+        Label(Input(type="checkbox", cls="rp-freeonly", checked=True), "Free only", cls="rp-toggle"),
+        Div(Button("List", type="button", cls="rp-view", data_view="list", aria_pressed="true"),
+            Button("Cards", type="button", cls="rp-view", data_view="cards", aria_pressed="false"),
+            cls="rp-views", role="group", aria_label="Layout"),
+        cls="rp-tools", hidden=True)
     return Fieldset(
         Div(Span("Resource", cls="rp-title", id="rp-label"),
             Span(f"{free_total} of {len(resources)} free at this time", cls="rp-summary", aria_live="polite"),
             cls="rp-top"),
+        tools,
         Div(*chips, cls="rp-chips", hidden=True, role="group", aria_label="Filter by type"),
         *sections,
-        cls="rp", aria_labelledby="rp-label",
+        Div(Span(cls="rp-hidden-text"), Button("Show them", type="button", cls="rp-showtaken"),
+            cls="rp-hidden", hidden=True),
+        Div("Nothing matches. Clear the search or filters, or try another time.", cls="rp-none rp-nomatch", hidden=True),
+        cls="rp list", aria_labelledby="rp-label",
     )
 
 
@@ -1606,6 +1885,7 @@ def WeekCalendar(days, first_hour, last_hour, events, today=None, now_minutes=No
         bg, fg = e["colours"]
         return Button(e["title"], Small(e["sub"]) if e.get("sub") else None, type="button",
                       cls=f'wcal-ev {e.get("cls", "")}'.strip(), data_detail=e["detail"], title=e.get("tip"),
+                      data_panel=e.get("panel"),
                       style=f"{style}background:{bg};color:{fg}")
 
     head = [Div()] + [
@@ -1648,6 +1928,147 @@ def WeekCalendar(days, first_hour, last_hour, events, today=None, now_minutes=No
                cls="wcal-wrap")
 
 
+INFO_JS = r"""
+// "More info" on a room: load its details into the side panel.
+document.addEventListener('click', function (e) {
+  var btn = e.target.closest('[data-info], [data-panel]');
+  var panel = document.getElementById('room-info');
+  if (!panel) return;
+  if (btn) {
+    e.preventDefault();
+    e.stopPropagation();
+    var body = panel.querySelector('.ri-body');
+    body.innerHTML = '<p class="muted" style="padding:24px">Loading…</p>';
+    panel.hidden = false;
+    requestAnimationFrame(function () { panel.classList.add('open'); });
+    var url = btn.dataset.panel || ('/resources/' + btn.dataset.info + '/info');
+    fetch(url)
+      .then(function (r) { return r.text(); })
+      .then(function (html) { body.innerHTML = html; var c = body.querySelector('.ri-close'); if (c) c.focus(); })
+      .catch(function () { body.innerHTML = '<p class="muted" style="padding:24px">Could not load this room.</p>'; });
+    return;
+  }
+  if (!panel.hidden && (e.target.closest('.ri-close') || e.target === panel.querySelector('.ri-backdrop'))) close();
+  function close() { panel.classList.remove('open'); setTimeout(function () { panel.hidden = true; }, 180); }
+}, true);
+document.addEventListener('keydown', function (e) {
+  var panel = document.getElementById('room-info');
+  if (e.key === 'Escape' && panel && !panel.hidden) {
+    panel.classList.remove('open'); setTimeout(function () { panel.hidden = true; }, 180);
+  }
+});
+"""
+
+
+BOOK_JS = r"""
+// Book a room: quick times, durations, and "/" to search.
+document.addEventListener('DOMContentLoaded', function () {
+  var form = document.getElementById('book-form');
+  if (!form) return;
+  var d = form.elements['d'], s = form.elements['start'], e = form.elements['end'];
+  function pad(n) { return String(n).padStart(2, '0'); }
+  function iso(dt) { return dt.getFullYear() + '-' + pad(dt.getMonth() + 1) + '-' + pad(dt.getDate()); }
+  function hm(m) { return pad(Math.floor(m / 60)) + ':' + pad(m % 60); }
+  function mins(t) { var p = (t || '00:00').split(':'); return Number(p[0]) * 60 + Number(p[1]); }
+  function nextHalf(dt) { return Math.ceil((dt.getHours() * 60 + dt.getMinutes()) / 30) * 30; }
+  function set(day, startM, lengthM) {
+    if (startM >= 24 * 60) { day = new Date(day.getTime() + 864e5); startM = 9 * 60; }
+    d.value = iso(day); s.value = hm(startM); e.value = hm(Math.min(startM + lengthM, 24 * 60));
+    form.submit();
+  }
+  form.querySelectorAll('[data-preset]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var now = new Date(), len = Math.max(mins(e && e.value) - mins(s && s.value), 60);
+      var p = b.dataset.preset;
+      if (p === 'now') set(now, nextHalf(now), len);
+      else if (p === 'hour') set(now, nextHalf(now) + 60, len);
+      else if (p === 'afternoon') set(now, Math.max(14 * 60, nextHalf(now)), len);
+      else set(new Date(now.getTime() + 864e5), 10 * 60, len);
+    });
+  });
+  form.querySelectorAll('[data-duration]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      if (!s || !s.value) return;
+      e.value = hm(Math.min(mins(s.value) + Number(b.dataset.duration), 24 * 60));
+      form.submit();
+    });
+  });
+  // Press "/" anywhere (not while typing) to jump to the search box.
+  document.addEventListener('keydown', function (ev) {
+    var t = ev.target.tagName;
+    if (ev.key === '/' && t !== 'INPUT' && t !== 'TEXTAREA' && t !== 'SELECT') {
+      ev.preventDefault(); form.elements['q'].focus();
+    }
+  });
+});
+"""
+
+
+MYCAL_JS = r"""
+// The dashboard calendar: arrows, week/month and filters redraw only the card.
+(function () {
+  function remember() {
+    var c = document.getElementById('mycal');
+    if (!c) return;
+    try {
+      localStorage.setItem('calView', c.dataset.view);
+      localStorage.setItem('calDept', c.dataset.dept || '');
+      localStorage.setItem('calLayers', c.dataset.layers || '');
+    } catch (e) {}
+  }
+  function swap(url, href) {
+    var card = document.getElementById('mycal');
+    if (!card) return;
+    card.classList.add('loading');
+    fetch(url, { headers: { Accept: 'text/html' } })
+      .then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); })
+      .then(function (html) { card.outerHTML = html; if (href) history.replaceState(null, '', href); remember(); })
+      .catch(function () { if (href) window.location = href; else card.classList.remove('loading'); });
+  }
+  document.addEventListener('click', function (e) {
+    var a = e.target.closest('#mycal a[data-fragment]');
+    if (!a) return;
+    e.preventDefault();
+    swap(a.dataset.fragment, a.getAttribute('href'));
+  });
+  document.addEventListener('change', function (e) {
+    var s = e.target.closest('#mycal select[data-fragment-base]');
+    if (s) swap(s.dataset.fragmentBase + (s.value ? '&building=' + encodeURIComponent(s.value) : ''), null);
+  });
+  // Left and right arrow keys move a week (or month) back and forward.
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    var t = e.target.tagName;
+    if (t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT') return;
+    var panel = document.getElementById('room-info');
+    if (panel && !panel.hidden) return;
+    var a = document.querySelector('#mycal a[data-nav=' + (e.key === 'ArrowLeft' ? 'prev' : 'next') + ']');
+    if (a) { e.preventDefault(); a.click(); }
+  });
+  // Open on the view this person used last.
+  document.addEventListener('DOMContentLoaded', function () {
+    var c = document.getElementById('mycal');
+    if (!c) return;
+    if (location.search.indexOf('cal=1') !== -1) { remember(); return; }
+    try {
+      var v = localStorage.getItem('calView'), d = localStorage.getItem('calDept'), l = localStorage.getItem('calLayers');
+      if ((v && v !== c.dataset.view) || (d && d !== (c.dataset.dept || '')) || (l && l !== c.dataset.layers)) {
+        var q = 'view=' + (v || 'week') + (d === '1' ? '&dept=1' : '') + (l && l.split(',').length < 3 ? '&layers=' + l : '');
+        swap('/calendar/mine?' + q, null);
+      }
+    } catch (e) {}
+  });
+})();
+"""
+
+
+def RoomInfoPanel():
+    """The side panel that "More info" opens (filled in by INFO_JS)."""
+    return Div(Div(cls="ri-backdrop"), Aside(Div(cls="ri-body"), cls="ri-panel", role="dialog",
+                                             aria_label="Room information"),
+               id="room-info", hidden=True)
+
+
 def CalendarDialog():
     """The panel a clicked booking opens in (filled from its <template>)."""
     return Dialog(Div(cls="cd-body"), id="cal-dialog", cls="cal-dialog", aria_label="Booking details")
@@ -1674,6 +2095,9 @@ def Page(title, *content, subtitle=None, active="/", actions=None, user=None, he
             Script(RESOURCE_JS),
             Script(BUSIEST_JS),
             Script(CALENDAR_JS),
+            Script(INFO_JS),
+            Script(BOOK_JS),
+            Script(MYCAL_JS),
         ),
         Body(
             Header(
@@ -1697,6 +2121,7 @@ def Page(title, *content, subtitle=None, active="/", actions=None, user=None, he
                 cls="page-header hero" if hero else "page-header",
             ),
             Main(Div(*content, cls="section-wrap"), cls="section-padding"),
+            RoomInfoPanel() if user else None,
             Footer(Div(P("Campus Resource Booking — FastHTML + Supabase prototype"), cls="section-wrap"), cls="site-footer"),
         ),
         lang="en", data_theme="bauhaus",

@@ -404,3 +404,38 @@ def test_teaching_spaces_can_be_booked_up_to_twelve_weeks_ahead():
 def test_shared_spaces_need_no_class_size():
     assert teaching_error("Study Room", "student", TODAY.isoformat(), "", 8, today=TODAY) is None
     assert "will not fit" in teaching_error("Study Room", "staff", TODAY.isoformat(), "9", 8, today=TODAY)
+
+
+# ---------------- the campus room list ----------------
+import importlib.util as _ilu
+_spec = _ilu.spec_from_file_location("rooms", __import__("os").path.join(
+    __import__("os").path.dirname(__file__), "..", "db", "rooms.py"))
+rooms = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(rooms)
+
+
+def test_campus_rooms_are_unique_and_use_known_types():
+    names = [r[0] for r in rooms.CAMPUS_ROOMS]
+    assert len(names) >= 100 and len(names) == len(set(names))
+    for name, rtype, dept, building, code, cap, notes, features in rooms.CAMPUS_ROOMS:
+        assert rtype in TYPE_RULES, name
+        assert cap >= 1 and building and code, name
+
+
+def test_teaching_rooms_are_staff_only_and_study_rooms_are_not():
+    by_name = {r[0]: r for r in rooms.CAMPUS_ROOMS}
+    assert rule_for(by_name["Oculus OC0.03"][1]).staff_only
+    assert rule_for(by_name["Oculus OC1.01"][1]).staff_only
+    assert not rule_for(by_name["Library Group Room 2.01"][1]).staff_only
+    assert by_name["IMC 105"][5] == 40                       # the stakeholder's example lab
+
+
+def test_floor_comes_from_the_room_code():
+    assert rooms.floor_of("OC1.05") == "First floor"
+    assert rooms.floor_of("LIB3.02") == "Third floor"
+    assert rooms.floor_of("WBS0.002") == "Ground floor"
+    assert rooms.floor_of("L3") == ""
+
+
+def test_central_teaching_rooms_are_open_to_every_department():
+    assert outside_department("Business School", "Central Teaching Spaces") is False

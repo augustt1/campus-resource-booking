@@ -62,8 +62,14 @@ create table if not exists resources (
     room_code      text not null default '',
     capacity       integer not null default 1 check (capacity > 0),
     notes          text not null default '',
-    is_active      boolean not null default true
+    is_active      boolean not null default true,
+    floor          text not null default '',      -- e.g. 'Ground floor'
+    features       text not null default ''       -- comma-separated: 'Projector, Hearing loop, ...'
 );
+
+-- For a database created before rooms had floors and features: add them.
+alter table resources add column if not exists floor    text not null default '';
+alter table resources add column if not exists features text not null default '';
 
 
 -- ---------------- Bookings ----------------
@@ -214,7 +220,10 @@ insert into departments (name) values
     ('Engineering'),
     ('Computer Science'),
     ('Business School'),
-    ('Media and Communication')
+    ('Media and Communication'),
+    ('WMG'),
+    -- Centrally timetabled rooms belong to no single department: open to all.
+    ('Central Teaching Spaces')
 on conflict (name) do nothing;
 
 

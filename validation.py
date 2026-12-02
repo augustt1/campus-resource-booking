@@ -193,11 +193,11 @@ def teaching_error(resource_type, role, booking_date, class_size, capacity, toda
 
 
 # ---------------- departments ----------------
-# Library and Learning Resources serves everyone. Resources owned by a
+# Library and Learning Resources, and centrally timetabled rooms, serve everyone. Resources owned by a
 # department (a WMG lab, a Business School room) are for that
 # department's people; anyone else must give a reason and wait for an
 # admin to approve, e.g. a WBS student asking for an applied AI lab.
-SHARED_DEPARTMENTS = ("Library and Learning Resources",)
+SHARED_DEPARTMENTS = ("Library and Learning Resources", "Central Teaching Spaces")
 
 
 def outside_department(user_department, resource_department):

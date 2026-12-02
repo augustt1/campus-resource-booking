@@ -31,6 +31,15 @@ sessions and group-work spaces). Built with Python, FastHTML and a Supabase
 - **Dashboard** — your upcoming bookings and the most in-demand resources.
   Staff also see today's schedule. Admins also see what is in use right now,
   requests awaiting approval, bookings per week and the busiest times of day.
+- **Campus rooms** — over 150 resources across the main campus buildings
+  (Oculus, Ramphal, Faculty of Arts, Science Concourse, Mathematical Sciences,
+  Social Sciences, Humanities, WBS, IMC/IDL, Engineering, Computer Science,
+  Library, Learning Grids), listed in `db/rooms.py`. Building names and room
+  codes follow the campus; capacities and equipment are illustrative.
+- **More info on any room** — a side panel with the description, capacity,
+  floor, department, booking rules, equipment and access, what is booked today
+  (names only for staff), buttons to book or see its week, and **View on
+  campus map**, which opens the University's MazeMap campus map.
 - **Resources** — browse and filter, with each resource's department and
   booking rules; admins can add, edit and delete.
 - **Bookings** — pick a date and time, then choose from cards that show which
@@ -93,24 +102,40 @@ sessions and group-work spaces). Built with Python, FastHTML and a Supabase
   box, so a whole check-in can be shown in one window in a presentation. Turn
   it off for real use, where the code is only on the screen by the room. Leaving early ends the booking there and
   frees the rest of the slot for someone else.
-- **Menu** — grouped into drop-downs: Dashboard · Book (Find a space,
-  Availability, Resources) · Bookings · Manage (admin: Requests, Blocked times,
-  Activity log) · Reports (admin).
-- **Find a space** — search by date, time, number of people, type, preferred
-  building and step-free access. Lists what is free, open and big enough,
-  smallest-that-fits first, and says why the rest were left out.
+- **Dashboard calendar** — a week or month calendar on the home screen,
+  different for each role: students see their own bookings, requests and
+  waitlist places; staff can add everything in their department's rooms (with
+  names); admins see the whole campus, with Bookings, Blocks and Requests as
+  layers to show or hide, a building filter, and a month **heatmap** of how busy
+  each day is. Arrows (or ← →), Today and Week/Month redraw only the card; the
+  choice is remembered. "Next: Study Room A in 2 h 15 min. Check-in opens
+  09:45" sits at the top, today is outlined, weekends shaded, "+" books (or
+  blocks) a day, and statuses have shapes as well as colours.
+- **Booking side panel** — clicking any booked time (dashboard calendar or
+  Book a room's week) slides in the booking (only what you may see, with your
+  actions) and the room underneath, with the campus map.
+- **Book a room** — one page for finding and booking (it replaced Find a
+  space, Availability and the old room picker). One search bar (date, from,
+  until, people, type, building, step-free, and text such as "OC1" or "GPU")
+  drives three views of the same rooms:
+  - **List**: every matching room, free first, with "Free until 15:00"; the
+    smallest room that fits first when you give a group size; booked rooms
+    hidden unless you ask (then with **Join waitlist**).
+  - **Day**: each room's booked slots on the chosen date.
+  - **Week**: the calendar; click a booking for details, an empty slot to book.
+  Small touches: quick times (Now, In 1 hour, This afternoon, Tomorrow), length
+  buttons (30 min to 3 hrs), **Book again** shortcuts to your most-used rooms,
+  other times suggested when nothing is free, and "/" to jump to the search.
+  **Book** opens a short confirm step with the room and time filled in. Old
+  links (/find, /availability, /calendar) redirect here.
+- **Menu** — Dashboard · Book a room · Bookings (upcoming and history,
+  waitlist, room displays for staff) · Manage (admin: requests, blocked times,
+  rooms, activity log) · Reports (admin). Students no longer see a separate
+  Resources page: rooms are listed on Book a room.
 - **Change a booking** — move your booking to another time or resource
   instead of cancelling and rebooking. The same rules apply; if the change now
   needs approval (another department, or a second resource at once) it becomes
   a request again. Admins can change anyone's booking.
-- **Availability: Day and Week** — the day list as before, or a compact week
-  calendar (08:00–20:00, or the chosen resource's opening hours; "All 24
-  hours" shows the rest, and all-day blocks sit in a strip above the grid).
-  Click a booking for its details: students see their own in full and other
-  people's only as "Booked"; staff see who booked; admins can approve,
-  decline, cancel, change, complete or remove a block from the panel. Click
-  an empty slot to start a booking (or, for an admin, a block) there.
-  The dashboard shows **My week** for students and staff.
 - **Waitlist** — when a slot you want is booked, join the queue for it (from
   the booking form, or a booking's panel on the week view). If it frees up (a
   cancellation, an early check-out, a removed block or a moved booking), the

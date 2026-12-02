@@ -18,6 +18,9 @@ from datetime import date, timedelta
 import psycopg2
 from dotenv import load_dotenv
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from rooms import CAMPUS_ROOMS, EXISTING_DETAILS, floor_of  # noqa: E402  (the campus room list)
+
 load_dotenv()
 
 # (email, first name, last name, role, university ID, department, course)
@@ -189,19 +192,26 @@ def main():
                     (new, old, new),
                 )
             added = 0
-            for name, rtype, dept, building, room, capacity, notes in RESOURCES:
+            rooms = [r + (EXISTING_DETAILS.get(r[0], ""),) for r in RESOURCES] + list(CAMPUS_ROOMS)
+            for name, rtype, dept, building, room, capacity, notes, features in rooms:
                 # Only add what is missing, so this is safe on a database that
                 # already has resources (including ones staff have edited).
                 cur.execute(
                     """INSERT INTO resources (resource_name, type_id, department_id, building,
-                                              room_code, capacity, notes)
+                                              room_code, capacity, notes, floor, features)
                        SELECT %s, (SELECT type_id FROM resource_types WHERE name = %s),
-                              (SELECT department_id FROM departments WHERE name = %s), %s, %s, %s, %s
+                              (SELECT department_id FROM departments WHERE name = %s), %s, %s, %s, %s, %s, %s
                        WHERE NOT EXISTS (SELECT 1 FROM resources WHERE resource_name = %s)""",
-                    (name, rtype, dept, building, room, capacity, notes, name),
+                    (name, rtype, dept, building, room, capacity, notes, floor_of(room), features, name),
                 )
                 added += cur.rowcount
-            print(f"Resources: added {added}, {len(RESOURCES) - added} already present")
+                # Fill in floor and features for rooms created before they existed.
+                cur.execute(
+                    """UPDATE resources SET floor = %s, features = %s
+                       WHERE resource_name = %s AND floor = '' AND features = ''""",
+                    (floor_of(room), features, name),
+                )
+            print(f"Resources: added {added}, {len(rooms) - added} already present")
 
             cur.execute("SELECT COUNT(*) FROM bookings")
             if cur.fetchone()[0] == 0:

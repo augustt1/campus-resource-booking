@@ -517,7 +517,7 @@ def _admin_overview(days=7, which="all"):
     tiles = StatsRow(
         Stat("In use right now", t["in_use_now"], unit=f'of {t["resources"]}',
              note=(f'{t["checked_in_now"]} checked in, {t["in_use_now"] - t["checked_in_now"]} not yet'
-                   if t["in_use_now"] else "resources with a booking running"), href="/availability"),
+                   if t["in_use_now"] else "resources with a booking running"), href="/book?view=day"),
         Stat("Bookings today", t["bookings_today"],
              note=f'{t["still_to_come"]} still to come' if t["still_to_come"] else "none still to come"),
         Stat("Awaiting your approval", waiting,
@@ -537,8 +537,9 @@ def _admin_overview(days=7, which="all"):
 
 
 @rt("/")
-def get(session, msg: str = "", kind: str = "info", days: str = "", which: str = ""):
+def get(req, session, msg: str = "", kind: str = "info", days: str = "", which: str = ""):
     _sweep_no_shows()
+    cal = _cal_from_request(req)                 # the calendar's view and dates (when JavaScript is off)
     user = current_user(session)
     upcoming = list_bookings(upcoming=True, user_id=user["user_id"], limit=6)
     rows = [
@@ -555,7 +556,7 @@ def get(session, msg: str = "", kind: str = "info", days: str = "", which: str =
             title=r["resource_name"],
             meta=f'{r["building"]} {r["room_code"]}',
             body=f'{round(r["hours"], 1):g} hours booked recently',
-            action=A("Check availability", href=f'/availability?rtype={quote_plus(r["resource_type"])}',
+            action=A("Find one free", href=f'/book?view=list&rtype={quote_plus(r["resource_type"])}',
                      cls="btn btn-ghost btn-sm"),
         )
         for r in most_booked(3)
@@ -584,9 +585,10 @@ def get(session, msg: str = "", kind: str = "info", days: str = "", which: str =
     admin = is_admin(session)
     if admin:
         blocks += _admin_overview(days, which)
+        blocks.insert(len(blocks) - 2, _my_calendar(session, cal))   # before the charts and schedule
         blocks.append(_blocks_card(list_blocks()[:6], hint="The next six", back="/"))
     else:
-        blocks.append(_my_week_card(user))
+        blocks.append(_my_calendar(session, cal))
         if is_staff(session):
             blocks.append(_schedule_card(bookings_on(date.today())))
         blocks.append(Card("My upcoming bookings",
@@ -602,8 +604,299 @@ def get(session, msg: str = "", kind: str = "info", days: str = "", which: str =
                   else "Your bookings and what is in demand across campus."),
         active="/", user=user, hero=True,
         actions=[_new_action(session),
-                 A("Check availability", href="/availability", cls="btn btn-ghost")],
+                 A("Today's availability", href="/book?view=day", cls="btn btn-ghost")],
     )
+
+
+# ---------------- The dashboard calendar ----------------
+# One card, different for each role:
+#   student - their own bookings, requests and waitlist places
+#   staff   - the same, plus (switch) everything in their department's rooms
+#   admin   - the whole campus: bookings, blocks and requests (each a layer
+#             that can be hidden), a building filter, and a month heatmap
+# Week or month, moved with the arrows (or the keyboard's left/right) and
+# redrawn in place: only this card changes, the page stays where it is.
+CAL_LAYERS = {"bookings": "Bookings", "blocks": "Blocks", "requests": "Requests"}
+# A shape as well as a colour for every status, so it reads without colour.
+CAL_SHAPES = {"confirmed": "sq", "completed": "sq", "pending": "tri", "no_show": "ci", "blocked": "blk",
+              "wait": "ring"}
+
+
+def _cal_state(view="", frm="", day="", dept="", layers="", building=""):
+    """Tidy the calendar's settings from the address."""
+    view = view if view in ("week", "month") else "week"
+    anchor = parse_date(frm) or date.today()
+    first = anchor - timedelta(days=anchor.weekday()) if view == "week" else anchor.replace(day=1)
+    chosen = [x for x in (layers or "").split(",") if x in CAL_LAYERS] or list(CAL_LAYERS)
+    return {"view": view, "from": first, "day": parse_date(day), "dept": dept == "1",
+            "layers": chosen, "building": building.strip()[:60]}
+
+
+def _cal_query(st, **changes):
+    v = {**st, **changes}
+    parts = [f'view={v["view"]}', f'from={v["from"].isoformat()}']
+    if v.get("day"):
+        parts.append(f'day={v["day"].isoformat()}')
+    if v.get("dept"):
+        parts.append("dept=1")
+    if set(v["layers"]) != set(CAL_LAYERS):
+        parts.append("layers=" + ",".join(v["layers"]))
+    if v.get("building"):
+        parts.append(f'building={quote_plus(v["building"])}')
+    return "&".join(parts)
+
+
+def _cal_link(label, st, cls="btn btn-ghost btn-sm", nav=None, current=None, pressed=None, **changes):
+    q = _cal_query(st, **changes)
+    return A(label, href=f"/?cal=1&{q}", data_fragment=f"/calendar/mine?{q}", cls=cls, data_nav=nav,
+             aria_current="true" if current else None,
+             aria_pressed=None if pressed is None else ("true" if pressed else "false"))
+
+
+def _cal_range(st):
+    """The days the card shows: a week, or the month padded to whole weeks."""
+    first = st["from"]
+    if st["view"] == "week":
+        return [first + timedelta(days=i) for i in range(7)]
+    start = first - timedelta(days=first.weekday())
+    nxt = (first + timedelta(days=32)).replace(day=1)
+    end = nxt - timedelta(days=1)
+    end += timedelta(days=6 - end.weekday())
+    return [start + timedelta(days=i) for i in range((end - start).days + 1)]
+
+
+def _cal_items(session, days, st):
+    """The bookings this person's calendar shows, and their waitlist places."""
+    user = current_user(session)
+    staff, admin = is_staff(session), is_admin(session)
+    me, mydept = user["user_id"], _department(session)
+    out = []
+    for b in bookings_between(days[0].isoformat(), days[-1].isoformat()):
+        mine = b["user_id"] == me
+        if admin:
+            layer = "blocks" if b["status"] == "blocked" else "requests" if b["status"] == "pending" else "bookings"
+            if layer not in st["layers"] or (st["building"] and b["building"] != st["building"]):
+                continue
+        elif mine:
+            pass
+        elif staff and st["dept"] and b.get("resource_department") == mydept and b["status"] != "pending":
+            pass                                  # staff: their department's rooms, if switched on
+        else:
+            continue
+        out.append(b)
+    waits = [] if admin else [w for w in my_waitlist(me) if days[0].isoformat() <= w["booking_date"]
+                              <= days[-1].isoformat()]
+    return out, waits
+
+
+def _cal_entry(b, user, staff, admin, compact=False):
+    """One booking on the calendar: a button that opens the side panel."""
+    mine = b["user_id"] == user["user_id"]
+    shape = CAL_SHAPES.get(b["status"], "sq")
+    who = "" if mine or not (staff or admin) or b["status"] == "blocked" else b["user_name"]
+    label = "Out of use" if b["status"] == "blocked" else b["resource_name"]
+    return Button(Span(cls=f"mc-shape {shape}", aria_hidden="true"),
+                  Span(b["start_time"], cls="mc-time"),
+                  Span(label if not compact else b["resource_name"], cls="mc-what"),
+                  Span(who, cls="mc-who") if who and not compact else None,
+                  type="button", cls=f'mc-item s-{b["status"]}' + (" mine" if mine else ""),
+                  data_panel=f'/bookings/{b["booking_id"]}/panel?back=/',
+                  title=f'{b["resource_name"]}, {b["start_time"]}–{b["end_time"]}'
+                        + (f" · {b['user_name']}" if who else "")
+                        + f' · {STATUS_LABELS.get(b["status"], b["status"])}')
+
+
+def _cal_wait(w):
+    return A(Span(cls="mc-shape ring", aria_hidden="true"), Span(w["start_time"], cls="mc-time"),
+             Span(w["resource_name"], cls="mc-what"),
+             Span("offered" if w["status"] == "offered" else f'waiting #{w["position"]}', cls="mc-who"),
+             href="/waitlist", cls="mc-item s-wait", title="Waitlist place")
+
+
+def _next_line(session):
+    """'Next: Study Room A in 2 h 15 min. Check-in opens 09:45' (or the admin's day)."""
+    user = current_user(session)
+    now = datetime.now()
+    if is_admin(session):
+        today = bookings_between(now.date().isoformat(), now.date().isoformat())
+        live = sum(1 for b in today if b["status"] in ("confirmed", "completed", "no_show"))
+        waiting = len(list_pending())
+        blocks = sum(1 for b in today if b["status"] == "blocked")
+        return Div(Strong("Today: "), f"{live} booking{'s' if live != 1 else ''} · "
+                   f"{waiting} request{'s' if waiting != 1 else ''} waiting · {blocks} block{'s' if blocks != 1 else ''}",
+                   cls="mc-next")
+    clock = now.strftime("%H:%M")
+    upcoming = [b for b in list_bookings(upcoming=True, user_id=user["user_id"], limit=10)
+                if b["status"] == "confirmed" and (b["booking_date"] > now.date().isoformat()
+                                                   or b["end_time"] > clock)]
+    if not upcoming:
+        return Div("Nothing booked yet. ", A("Book a room", href="/book"), cls="mc-next")
+    b = upcoming[0]
+    start = datetime.fromisoformat(f'{b["booking_date"]}T{b["start_time"]}')
+    if start <= now:
+        when = f'now, until {b["end_time"]}'
+    else:
+        mins = int((start - now).total_seconds() // 60)
+        days, rem = divmod(mins, 24 * 60)
+        when = (f"in {days} day{'s' if days != 1 else ''}" if days else
+                f"in {rem // 60} h {rem % 60} min" if rem >= 60 else f"in {rem} min")
+    opens = (start - timedelta(minutes=CHECK_IN_EARLY)).strftime("%H:%M")
+    extra = ("" if b.get("checked_in") else
+             f" Check-in opens {opens}." if start > now else " Check in now.")
+    on = f' ({_pretty_date(b["booking_date"], "%a %d %b")} {b["start_time"]})' if start - now > timedelta(days=1) else ""
+    return Div(Span(cls="mc-shape sq", aria_hidden="true"), Strong(f'Next: {b["resource_name"]} '),
+               f"{when}{on}.{extra}", cls="mc-next")
+
+
+def _my_calendar(session, st):
+    user = current_user(session)
+    staff, admin = is_staff(session), is_admin(session)
+    days = _cal_range(st)
+    items, waits = _cal_items(session, days, st)
+    today = date.today()
+    by_day = {}
+    for b in items:
+        by_day.setdefault(b["booking_date"], []).append(b)
+    waits_by_day = {}
+    for w in waits:
+        waits_by_day.setdefault(w["booking_date"], []).append(w)
+    first = st["from"]
+    if st["view"] == "week":
+        prev, nxt = first - timedelta(days=7), first + timedelta(days=7)
+        title = f'{days[0].strftime("%d %b")} – {days[-1].strftime("%d %b %Y")}'
+    else:
+        prev = (first - timedelta(days=1)).replace(day=1)
+        nxt = (first + timedelta(days=32)).replace(day=1)
+        title = first.strftime("%B %Y")
+
+    def new_link(d):
+        if admin:
+            return A("+", href=f"/blocks/new?d={d.isoformat()}", cls="mc-add", title="Block a room on this day",
+                     aria_label=f'Block a room on {d.strftime("%A %d %B")}')
+        return A("+", href=f"/book?view=list&d={d.isoformat()}", cls="mc-add", title="Book a room on this day",
+                 aria_label=f'Book a room on {d.strftime("%A %d %B")}')
+
+    controls = Div(
+        _cal_link("‹", st, nav="prev", **{"from": prev, "day": None}),
+        _cal_link("Today", st, **{"from": today, "day": None}),
+        _cal_link("›", st, nav="next", **{"from": nxt, "day": None}),
+        H3(title, cls="mc-title"),
+        Span(cls="spacer"),
+        # Switching between week and month keeps today in view when it is showing
+        # (a week starting Mon 30 Nov should open December, not November).
+        Div(*[_cal_link(label, st, cls="", view=v, current=v == st["view"],
+                        **{"day": None, "from": today if days[0] <= today <= days[-1] else
+                           (st["from"] if st["view"] == "month" else st["from"] + timedelta(days=3))})
+              for v, label in (("week", "Week"), ("month", "Month"))],
+            cls="cal-toggle mc-views", role="group", aria_label="Week or month"),
+        cls="mc-bar")
+    extras = []
+    if staff and not admin:
+        extras.append(_cal_link("✓ My department's rooms" if st["dept"] else "My department's rooms", st,
+                                cls="chip", dept=not st["dept"]))
+    if admin:
+        for key, label in CAL_LAYERS.items():
+            on = key in st["layers"]
+            rest = [x for x in st["layers"] if x != key] if on else st["layers"] + [key]
+            extras.append(_cal_link(label, st, cls="chip", pressed=on, layers=rest or [key]))
+        buildings = sorted({r["building"] for r in list_resources(active_only=True) if r["building"]})
+        base = _cal_query({**st, "building": ""})
+        extras.append(Select(Option("All buildings", value=""), *[Option(b, value=b, selected=b == st["building"])
+                                                                   for b in buildings],
+                             cls="rp-input mc-building", aria_label="Building",
+                             data_fragment_base=f"/calendar/mine?{base}"))
+
+    if st["view"] == "week":
+        cols = []
+        for d in days:
+            iso = d.isoformat()
+            # Admins see a whole campus a day, so entries stay short (who is on hover and in the panel).
+            entries = [_cal_entry(b, user, staff, admin, compact=admin)
+                       for b in sorted(by_day.get(iso, []), key=lambda x: x["start_time"])]
+            entries += [_cal_wait(w) for w in waits_by_day.get(iso, [])]
+            count = len(by_day.get(iso, []))
+            cls = "mc-col" + (" today" if d == today else "") + (" weekend" if d.weekday() >= 5 else "") \
+                + (" past" if d < today else "")
+            cols.append(Div(
+                Div(Span(d.strftime("%a"), cls="mc-dow"), Span(str(d.day), cls="mc-num"),
+                    Span(f"{count}", cls="mc-count", title=f"{count} on this day") if admin and count else None,
+                    cls="mc-head"),
+                Div(*entries, cls="mc-items") if entries else Div("Free", cls="mc-free"),
+                new_link(d) if d >= today else None,
+                cls=cls))
+        body = Div(*cols, cls="mc-week")
+    else:
+        cells = []
+        counts = {iso: len([b for b in bs if b["status"] in ("confirmed", "completed", "no_show")])
+                  for iso, bs in by_day.items()}
+        peak = max(counts.values(), default=0)
+        for d in days:
+            iso = d.isoformat()
+            bs = sorted(by_day.get(iso, []), key=lambda x: x["start_time"])
+            inside = d.month == first.month
+            cls = "mc-cell" + ("" if inside else " out") + (" today" if d == today else "") \
+                + (" weekend" if d.weekday() >= 5 else "") + (" chosen" if st["day"] == d else "")
+            if admin:
+                n = counts.get(iso, 0)
+                level = 0 if not n else 1 + min(3, int(3 * n / max(peak, 1)))
+                reqs = sum(1 for b in bs if b["status"] == "pending")
+                blks = sum(1 for b in bs if b["status"] == "blocked")
+                inner = [Span(f"{n} booking{'s' if n != 1 else ''}", cls="mc-heatnum") if n else None,
+                         Span(Span(cls="mc-shape tri"), f"{reqs}", cls="mc-mark", title="Requests waiting") if reqs else None,
+                         Span(Span(cls="mc-shape blk"), f"{blks}", cls="mc-mark", title="Blocks") if blks else None]
+                cls += f" heat{level}"
+            else:
+                shown = [_cal_entry(b, user, staff, admin, compact=True) for b in bs[:2]]
+                shown += [_cal_wait(w) for w in waits_by_day.get(iso, [])][:max(0, 2 - len(shown))]
+                more = len(bs) + len(waits_by_day.get(iso, [])) - len(shown)
+                inner = shown + ([Span(f"+{more} more", cls="mc-more")] if more > 0 else [])
+            cells.append(Div(
+                _cal_link(str(d.day), st, cls="mc-daylink", day=d, **{"from": first}),
+                *[x for x in inner if x is not None],
+                cls=cls))
+        heads = [Div(x, cls="mc-dowh") for x in ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")]
+        body = Div(*heads, *cells, cls="mc-month")
+
+    day_panel = None
+    if st["view"] == "month" and st["day"]:
+        iso = st["day"].isoformat()
+        entries = [_cal_entry(b, user, staff, admin) for b in sorted(by_day.get(iso, []), key=lambda x: x["start_time"])]
+        entries += [_cal_wait(w) for w in waits_by_day.get(iso, [])]
+        day_panel = Div(
+            Div(Strong(st["day"].strftime("%A %d %B")), Span(cls="spacer"),
+                A("Find a room for this day" if not admin else "Block a room on this day",
+                  href=(f"/blocks/new?d={iso}" if admin else f"/book?view=list&d={iso}"), cls="btn btn-ghost btn-sm"),
+                cls="mc-bar"),
+            Div(*entries, cls="mc-daylist") if entries else P("Nothing on this day.", cls="muted"),
+            cls="mc-dayview")
+
+    legend = Div(Span(Span(cls="mc-shape sq"), "Booked"), Span(Span(cls="mc-shape tri"), "Awaiting approval"),
+                 Span(Span(cls="mc-shape ci"), "No-show"), Span(Span(cls="mc-shape blk"), "Out of use"),
+                 *([Span(Span(cls="mc-shape ring"), "Waitlist")] if not admin else []),
+                 Span("Click anything for details · ← → to move"), cls="wcal-legend")
+    heading = "Campus calendar" if admin else "My calendar"
+    hint = ("Everything across campus" if admin else
+            "Your bookings and your department's rooms" if st["dept"] else "Your bookings, requests and waitlist")
+    return Div(
+        Div(H3(heading), Span(hint, cls="card-hint"), cls="card-head"),
+        Div(_next_line(session), controls,
+            Div(*extras, cls="chip-row mc-extras") if extras else None,
+            body, day_panel, legend, cls="card-body"),
+        cls="card mycal", id="mycal", data_view=st["view"], data_dept="1" if st["dept"] else "",
+        data_layers=",".join(st["layers"]),
+    )
+
+
+def _cal_from_request(req):
+    q = req.query_params                         # ("from" is a Python keyword, so read it here)
+    return _cal_state(q.get("view", ""), q.get("from", ""), q.get("day", ""), q.get("dept", ""),
+                      q.get("layers", ""), q.get("building", ""))
+
+
+@rt("/calendar/mine")
+def get(req, session):
+    """Just the dashboard calendar card, for its buttons to swap in."""
+    return HTMLResponse(to_xml(_my_calendar(session, _cal_from_request(req))))
 
 
 def _my_week_card(user):
@@ -622,19 +915,19 @@ def _my_week_card(user):
             bg, fg = BUILDING_COLOURS.get(b["building"], OTHER_COLOUR)
             waiting = " · awaiting approval" if b["status"] == "pending" else ""
             entries.append(A(b["resource_name"], Small(f'{b["start_time"]}–{b["end_time"]}{waiting}'),
-                             href=f"/availability?view=week&week={d.isoformat()}", cls="mw-item",
+                             href=f"/book?view=week&week={d.isoformat()}", cls="mw-item",
                              style=f"background:{bg};color:{fg}"))
         cells.append(Div(B(d.strftime("%a %d")), *(entries or [Span("Free", cls="mw-none")]),
                          cls="mw-day today" if d == today else "mw-day"))
     return Card("My week", Div(*cells, cls="myweek"),
-                hint=A("Open the full week →", href="/availability?view=week"))
+                hint=A("Open the full week →", href="/book?view=week"))
 
 
 def _new_action(session):
     """The main button: admins block a resource; everyone else books one."""
     if is_admin(session):
         return A("+ Block a resource", href="/blocks/new", cls="btn btn-primary")
-    return A("+ New booking", href="/bookings/new", cls="btn btn-primary")
+    return A("+ Book a room", href="/book", cls="btn btn-primary")
 
 
 def _blocks_card(blocked, hint=None, back="/blocks"):
@@ -655,6 +948,10 @@ def _blocks_card(blocked, hint=None, back="/blocks"):
 # ---------------- Resources ----------------
 @rt("/resources")
 def get(session, msg: str = "", kind: str = "info", rtype: str = ""):
+    # Students find rooms on Book a room; this list is for staff (room
+    # displays) and admins (adding, editing and removing rooms).
+    if not is_staff(session):
+        return RedirectResponse("/book?view=list" + (f"&rtype={quote_plus(rtype)}" if rtype else ""), status_code=303)
     user = current_user(session)
     admin = is_admin(session)
     staff = is_staff(session)
@@ -666,7 +963,9 @@ def get(session, msg: str = "", kind: str = "info", rtype: str = ""):
 
     def row(r):
         cells = [
-            Cell(f'{r["icon"]} {r["resource_name"]}', r["notes"] or ""),
+            Td(Div(f'{r["icon"]} {r["resource_name"]}', cls="cell-main"),
+               Div(" · ".join(x for x in (r["building"], r.get("floor")) if x), cls="cell-sub"),
+               _info_button(r, cls="btn btn-ghost btn-sm info-btn")),
             Td(r["resource_type"]), Td(r["room_code"]), Td(r["capacity"]),
             Cell(r["department"] or "—", "open to everyone" if not outside_department(None, r["department"])
                  else "others need admin approval"),
@@ -699,11 +998,102 @@ def get(session, msg: str = "", kind: str = "info", rtype: str = ""):
     blocks.append(Card("All resources", DataTable(headers, rows, empty_msg="No resources match that filter."), flush=True))
 
     return Page(
-        "Resources", *blocks,
+        "Rooms", *blocks,
         subtitle="Browse all bookable resources on campus.",
         active="/resources", user=user,
         actions=[A("+ Add resource", href="/resources/new", cls="btn btn-primary")] if admin else None,
     )
+
+
+# ---------------- Room information (the side panel) ----------------
+# "More info" on any room opens a panel at the side with everything about
+# it: what it is for, capacity, equipment, accessibility, the booking rules,
+# what is booked today, and a link to find it on the campus map.
+MAZEMAP_URL = ("https://use.mazemap.com/#v=1&config=Warwick&campusid=2188&zlevel=1"
+               "&center=-1.562224,52.380625&zoom=13.2")
+
+
+def _room_info(r, session):
+    user = current_user(session)
+    staff, admin = is_staff(session), is_admin(session)
+    rule = rule_for(r["resource_type"])
+    today = date.today().isoformat()
+    now = datetime.now().strftime("%H:%M")
+    slots = slots_for(r["resource_id"], today)
+    features = [f.strip() for f in (r.get("features") or "").split(",") if f.strip()]
+    step_free = any("step-free" in f.lower() for f in features)
+    needs_ok = not admin and outside_department(_department(session), r.get("department"))
+    staff_only = rule.staff_only and user["role"] == "student"
+    busy_now = next((s for s in slots if s["start_time"] <= now < s["end_time"]), None)
+
+    if staff_only:
+        book = Span("Staff only: for lectures and classes", cls="badge completed")
+    elif admin:
+        book = A("Block this room", href=f'/blocks/new?resource_id={r["resource_id"]}', cls="btn btn-ghost")
+    else:
+        book = A("Request this room" if needs_ok else "Book this room",
+                 href=f'/bookings/new?resource_id={r["resource_id"]}', cls="btn btn-primary")
+    where = " · ".join(x for x in (r["building"], r.get("floor"), r["room_code"]) if x)
+    facts = [
+        ("Type", f'{r["icon"]} {r["resource_type"]}'),
+        ("Capacity", f'{r["capacity"]} {"person" if r["capacity"] == 1 else "people"}'),
+        ("Where", where or "—"),
+        ("Department", (r.get("department") or "—") + (" (open to everyone)" if not outside_department(None, r.get("department"))
+                                                     else " (others need admin approval)")),
+        ("Booking rules", rule.summary),
+        ("Access", "Step-free access" if step_free else "Check access before you go"),
+    ]
+    today_rows = [Li(Span(f'{s["start_time"]}–{s["end_time"]}', cls="ri-time"),
+                     f'Out of use: {s["purpose"]}' if s.get("blocked") else (s["user_name"] if staff else "Booked"))
+                  for s in slots]
+    return Div(
+        Div(Span(r["icon"], cls="ri-icon"),
+            Div(H2(r["resource_name"]), Div(where, cls="ri-where")),
+            Button("×", type="button", cls="ri-close", aria_label="Close room information"),
+            cls="ri-head"),
+        Div(Span("In use now" if busy_now else "Free now", cls="badge " + ("cancelled" if busy_now else "confirmed")),
+            Span("Inactive", cls="badge inactive") if not r["is_active"] else None, cls="ri-status"),
+        P(r.get("notes") or "", cls="ri-notes") if r.get("notes") else None,
+        Dl(*[x for k, v in facts for x in (Dt(k), Dd(v))], cls="ri-facts"),
+        Div(H3("Equipment and features"),
+            Div(*[Span(f, cls="ri-chip") for f in features], cls="ri-chips") if features
+            else P("No equipment listed.", cls="muted"), cls="ri-section"),
+        Div(H3(f"Today, {_pretty_date(today, '%a %d %b')}"),
+            Ul(*today_rows, cls="ri-today") if today_rows else P("Nothing booked today.", cls="muted"),
+            cls="ri-section"),
+        Div(book,
+            A("Week view", href=f'/book?view=week&rid={r["resource_id"]}', cls="btn btn-ghost"),
+            cls="ri-actions"),
+        Div(H3("Where it is"),
+            Div(Iframe(src=MAZEMAP_URL, title=f'Campus map around {r["building"]}', loading="lazy",
+                       referrerpolicy="no-referrer", allow="fullscreen"),
+                cls="ri-mapframe"),
+            A(_icon_map(), "View on campus map", href=MAZEMAP_URL, target="_blank", rel="noopener noreferrer",
+              cls="btn btn-ghost ri-map"),
+            P(f'Look for {r["building"]} on the map. The full map opens in a new tab.', cls="ri-foot"),
+            cls="ri-section"),
+        cls="ri",
+    )
+
+
+def _icon_map():
+    return NotStr('<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
+                  'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2z"/>'
+                  '<path d="M9 4v14M15 6v14"/></svg>')
+
+
+@rt("/resources/{rid}/info")
+def get(rid: int, session):
+    """The room information panel's contents (loaded into the side panel)."""
+    r = get_resource(rid)
+    if not r:
+        return HTMLResponse('<div class="ri"><p class="muted">That room could not be found.</p></div>', status_code=404)
+    return HTMLResponse(to_xml(_room_info(r, session)))
+
+
+def _info_button(r, label="More info", cls="btn btn-ghost btn-sm"):
+    return Button(label, type="button", cls=cls, data_info=str(r["resource_id"]),
+                  aria_label=f'More information about {r["resource_name"]}')
 
 
 def _resource_form(r=None, action="/resources/new"):
@@ -956,54 +1346,68 @@ ADMINS_DO_NOT_BOOK = "Admins do not make bookings. Block the resource instead if
 @rt("/bookings/new")
 def get(session, msg: str = "", kind: str = "error", resource_id: str = "", d: str = "", at: str = "",
         until: str = "", taken: str = "", people: str = ""):
+    """The short confirm step: the room is already chosen (from Book a room,
+    a room's info panel or the week calendar). Without a room, go and pick one."""
     if is_admin(session):
         return go("/blocks/new" + (f"?resource_id={resource_id}" if parse_int(resource_id) else ""),
                   ADMINS_DO_NOT_BOOK, "info")
     user = current_user(session)
-    resource_id = str(parse_int(resource_id, default=""))
-    # Opened from a click on the calendar: start at the slot that was clicked.
+    rid = parse_int(resource_id)
+    r = get_resource(rid) if rid else None
     today, start, end = _slot_from(d, at, until=until) or _default_slot()
+    search = f"/book?view=list&d={today}&start={start}&end={end}" + (f"&people={parse_int(people)}"
+                                                                      if parse_int(people) else "")
+    if not r:
+        if rid:
+            return go(search, "That room could not be found. Choose another.", "error")
+        return RedirectResponse(search, status_code=303)
+    rule = rule_for(r["resource_type"])
+    if not r["is_active"] or (rule.staff_only and user["role"] == "student"):
+        return go(search, f'{r["resource_name"]} cannot be booked by you. Choose another room.', "error")
     mine = _my_overlaps_text(session, today, start, end)
-    resources = _bookable(list_resources(active_only=True), user["role"])
-    dept = _department(session)
+    needs = outside_department(_department(session), r["department"])
     staff = is_staff(session)
+    where = " · ".join(x for x in (r["building"], r.get("floor"), r["room_code"]) if x)
+    room = Div(
+        Span(r["icon"], cls="ri-icon", aria_hidden="true"),
+        Div(Div(r["resource_name"], cls="bc-name"), Div(where, cls="bl-meta"),
+            Div(f'{r["resource_type"]} · {r["capacity"]} {"person" if r["capacity"] == 1 else "people"} · {rule.summary}',
+                cls="bl-meta"),
+            Div(f'{r["department"]} · needs admin approval', cls="rp-rule approval") if needs else None),
+        Div(_info_button(r, label="More info"), A("Change room", href=search, cls="btn btn-ghost btn-sm"),
+            cls="row-actions", style="margin-left:auto"),
+        cls="book-room")
     form = Form(
+        Hidden(name="resource_id", value=str(r["resource_id"])),
         Div(
-            Field("booking_date", value=today, type="date", min=date.today().isoformat()),
-            Field("start_time", value=start, type="time", step=1800,
-                  min=f"{OPEN_HOUR:02d}:00", max=f"{CLOSE_HOUR - 1:02d}:30",
-                  data_future_on="booking_date",
-                  help_text="Opening hours and the longest booking depend on the resource (shown on each card)"),
-            Field("end_time", value=end, type="time", step=1800,
-                  min=f"{OPEN_HOUR:02d}:30", max=f"{CLOSE_HOUR:02d}:00",
-                  data_after="start_time",
-                  help_text="24:00 is midnight at the end of the day" if CLOSE_HOUR == 24 else ""),
-            ResourcePicker(resources, selected=resource_id, booked=_booked_for(today, start, end),
-                           unavailable=_blocked_for(today, start, end),
-                           rules={r["resource_id"]: rule_for(r["resource_type"]) for r in resources},
-                           start=start, end=end,
-                           approval={r["resource_id"] for r in resources
-                                     if outside_department(dept, r["department"])}),
-            OverlapNotice(mine),
-            DepartmentNotice(),
+            Field("booking_date", value=today, type="date", min=date.today().isoformat(), label="Date"),
+            Field("start_time", value=start, type="time", step=1800, data_future_on="booking_date", label="From",
+                  help_text=f"{r['resource_name']}: {rule.hours_text}, up to {rule.max_hours:g} hours"),
+            Field("end_time", value=end, type="time", step=1800, data_after="start_time", label="Until",
+                  help_text="24:00 is midnight at the end of the day"),
             _class_size_field(str(parse_int(people, default=""))) if staff else None,
+            OverlapNotice(mine),
+            Div(Strong("This will need admin approval"),
+                Span(f' {r["resource_name"]} belongs to {r["department"]}. Say in Purpose why you need it; '
+                     "an admin will approve or decline the request."),
+                cls="alert warn overlap") if needs else None,
             TextArea_("purpose"),
             cls="form-grid",
         ),
-        Button("Request booking" if mine else "Confirm booking", cls="btn btn-primary",
+        Button("Request booking" if (mine or needs) else "Confirm booking", cls="btn btn-primary",
                id="submit-booking", style="margin-top:18px"),
-        A("Cancel", href="/bookings", cls="btn btn-ghost", style="margin-top:18px;margin-left:8px"),
+        A("Back to rooms", href=search, cls="btn btn-ghost", style="margin-top:18px;margin-left:8px"),
         method="post", action="/bookings/new",
     )
     blocks = [Alert(msg, kind)] if msg else []
-    if taken and resource_id and d and at and until:
+    if taken and d and at and until:
         blocks.append(Div(Span("That slot is taken. Want it if it frees up?"),
                           A("Join the waitlist", cls="btn btn-primary btn-sm",
-                            href=f"/waitlist/join?rid={resource_id}&d={d}&start={at}&end={until}&back=/waitlist"),
+                            href=f"/waitlist/join?rid={rid}&d={d}&start={at}&end={until}&back=/waitlist"),
                           cls="alert info", style="display:flex;justify-content:space-between;align-items:center;gap:12px"))
     name = f'{user["first_name"]} {user["last_name"]}'.strip()
-    blocks.append(Card("Book an item", form, hint=f"Booking as {name}"))
-    return Page("New booking", *blocks, active="/bookings", user=user)
+    blocks.append(Card("Confirm your booking", room, form, hint=f"Booking as {name}"))
+    return Page("Book " + r["resource_name"], *blocks, active="/book", user=user)
 
 
 @rt("/bookings/taken")
@@ -1082,7 +1486,8 @@ def post(session, resource_id: str = "", booking_date: str = "", start_time: str
             return go(f"/bookings/new?resource_id={rid}&d={booking_date.strip()}&at={start_time}&until={end_time}"
                       f"&taken=1&people={attendees}", err + " You can join the waitlist and be offered it if it frees up.",
                       "error")
-        return go(f"/bookings/new?resource_id={rid}" if rid else "/bookings/new", err, "error")
+        keep = f"&d={booking_date.strip()}&at={start_time}&until={end_time}"
+        return go(f"/bookings/new?resource_id={rid}{keep}&people={attendees}" if rid else "/book", err, "error")
     made = {"resource_name": resource["resource_name"], "booking_date": booking_date.strip(),
             "start_time": start_time, "end_time": end_time}
     log_activity(user["user_id"], "request.created" if request else "booking.created",
@@ -1378,7 +1783,7 @@ def _back(path):
     filter), the dashboard, Requests or the bookings list. Anything else
     goes to bookings, so a link can never send someone off the site."""
     if isinstance(path, str) and (path in ("/", "/bookings", "/requests", "/blocks", "/waitlist")
-                                  or path.startswith(("/availability", "/calendar", "/requests?"))) \
+                                  or path.startswith(("/book?", "/availability", "/calendar", "/requests?"))) \
             and not path.startswith("//"):
         return path
     return "/bookings"
@@ -1834,7 +2239,7 @@ def get(session, msg: str = "", kind: str = "ok"):
     return Page("Waitlist", *blocks,
                 subtitle=f"Queue for slots that are taken. If one frees up you get {OFFER_MINUTES} minutes to claim it.",
                 active="/waitlist", user=user,
-                actions=[A("Find a free space instead", href="/find", cls="btn btn-ghost")])
+                actions=[A("Find a free room instead", href="/book", cls="btn btn-ghost")])
 
 
 # ---------------- Requests (admins) ----------------
@@ -1887,7 +2292,7 @@ def get(session, reason: str = "", msg: str = "", kind: str = "info"):
             Td(Div(Span("Resource now taken", cls="badge cancelled") if taken
                    else act(b, "confirmed", "Approve", "btn-primary"),
                    act(b, "declined", "Decline", "btn-danger"),
-                   A("Week", href=f'/availability?view=week&rid={b["resource_id"]}&week={b["booking_date"]}',
+                   A("Week", href=f'/book?view=week&rid={b["resource_id"]}&week={b["booking_date"]}',
                      cls="btn btn-ghost btn-sm"),
                    cls="row-actions")),
         ))
@@ -1944,94 +2349,6 @@ def get(session, kind: str = "", q: str = ""):
         subtitle="Who did what and when: bookings, changes, approvals, blocks, resources and sign-ins.",
         active="/activity", user=current_user(session),
     )
-
-
-# ---------------- Find a space ----------------
-# Search by when, how many people, type, building and step-free access.
-# Shows the resources that are free, open and big enough then, best match
-# first (the smallest that fits), and says why the others were left out.
-@rt("/find")
-def get(session, d: str = "", start: str = "", end: str = "", people: str = "1", rtype: str = "",
-        building: str = "", access: str = ""):
-    _sweep_no_shows()
-    user = current_user(session)
-    admin = is_admin(session)
-    day0, start0, end0 = _default_slot()
-    d, start, end = d or day0, (start or start0).strip(), (end or end0).strip()
-    n = parse_int(people, default=1, max_val=500)
-    resources = _bookable(list_resources(active_only=True), user["role"])
-    types = sorted({r["resource_type"] for r in resources})
-    buildings = sorted({r["building"] for r in resources if r["building"]})
-    rtype = rtype if rtype in types else ""
-    building = building if building in buildings else ""
-
-    form = Form(
-        Div(Field("d", value=d, type="date", label="Date", min=date.today().isoformat()),
-            Field("start", value=start, type="time", step=1800, label="From", data_future_on="d"),
-            Field("end", value=end, type="time", step=1800, label="Until", data_after="start"),
-            Field("people", value=str(n), type="number", min=1, max=500, label="People"),
-            SelectField("rtype", types, value=rtype, blank="Any type", label="Type"),
-            SelectField("building", buildings, value=building, blank="Any building", label="Preferred building"),
-            cls="form-grid"),
-        Label(Input(type="checkbox", name="access", value="1", checked=bool(access)),
-              " Step-free access only", style="display:flex;gap:8px;align-items:center;margin-top:14px;font-size:14px"),
-        Button("Find spaces", cls="btn btn-primary", style="margin-top:16px"),
-        method="get", action="/find",
-    )
-    err = booking_error(d, start, end, open_hour=OPEN_HOUR, close_hour=CLOSE_HOUR)
-    blocks = [Card("What do you need?", form)]
-    if err:
-        blocks.append(Alert(err, "error"))
-        return Page("Find a space", *blocks, subtitle="Tell us when and how many, and we'll list what fits.",
-                    active="/find", user=user)
-
-    taken = booked_resource_ids(d, start, end)
-    left_out = {"too small": 0, "closed or too long then": 0, "already booked": 0}
-    candidates = []
-    for r in resources:
-        if rtype and r["resource_type"] != rtype:
-            continue
-        if access and "step-free" not in (r["notes"] or "").lower():
-            continue
-        if r["capacity"] < n:
-            left_out["too small"] += 1
-        elif not admin and slot_problem(rule_for(r["resource_type"]), start, end):
-            left_out["closed or too long then"] += 1
-        elif r["resource_id"] in taken:
-            left_out["already booked"] += 1
-        else:
-            candidates.append(r)
-    dept = _department(session)
-    ranked = rank_spaces(candidates, n, building, None if admin else dept)
-
-    def result(r, best):
-        needs = not admin and outside_department(dept, r["department"])
-        fit = f'Fits {r["capacity"]}' + (f" (you need {n})" if n > 1 else "")
-        link = (f'/blocks/new?resource_id={r["resource_id"]}&d={d}&at={start}' if admin else
-                f'/bookings/new?resource_id={r["resource_id"]}&d={d}&at={start}&until={end}&people={n}')
-        return Div(
-            Div(Span(r["icon"], cls="rp-icon"),
-                Div(Div(r["resource_name"], cls="rp-name"),
-                    Div(f'{r["building"]} {r["room_code"]} · {r["resource_type"]}', cls="rp-meta"),
-                    Div(fit + " · " + rule_for(r["resource_type"]).summary, cls="rp-meta"),
-                    Div(f'{r["department"]} · needs admin approval', cls="rp-rule approval") if needs else None,
-                    cls="rp-text"),
-                Span("Best match", cls="badge confirmed") if best else None,
-                style="display:flex;gap:12px;align-items:flex-start"),
-            A("Block this" if admin else ("Request this" if needs else "Book this"), href=link,
-              cls="btn btn-primary btn-sm" if best else "btn btn-ghost btn-sm", style="margin-top:12px"),
-            cls="find-card best" if best else "find-card")
-
-    when = f'{_pretty_date(d, "%A %d %B")}, {start}–{end}'
-    why = ", ".join(f"{v} {k}" for k, v in left_out.items() if v)
-    blocks.append(Card(
-        f"{len(ranked)} space{'s' if len(ranked) != 1 else ''} free · {when}",
-        Div(*[result(r, i == 0) for i, r in enumerate(ranked[:24])], cls="find-grid") if ranked
-        else P("Nothing fits that time. Try a shorter slot, another time, or fewer people.", cls="muted"),
-        P(f"Left out: {why}.", cls="cal-more") if why else None,
-        hint=f"For {n} {'person' if n == 1 else 'people'}, smallest that fits first"))
-    return Page("Find a space", *blocks, subtitle="Tell us when and how many, and we'll list what fits.",
-                active="/find", user=user)
 
 
 # ---------------- Blocking a resource (admins) ----------------
@@ -2155,9 +2472,9 @@ def _can_edit(b, user, admin):
     return b["booking_date"] > today or (b["booking_date"] == today and b["start_time"] > now.strftime("%H:%M"))
 
 
-def _calendar_detail(b, user, staff, admin, back):
-    """The details panel for one booking, as a <template>, holding only what
-    this person may see, and the buttons they may use."""
+def _booking_parts(b, user, staff, admin, back):
+    """What this person may see about one booking, and the buttons they may
+    use: shared by the week calendar's details and the side panel."""
     mine = b["user_id"] == user["user_id"]
     blocked, pending = b["status"] == "blocked", b["status"] == "pending"
     private = not (mine or staff or blocked)
@@ -2218,8 +2535,17 @@ def _calendar_detail(b, user, staff, admin, back):
     else:
         note = None
     swatch = BUILDING_COLOURS.get(b["building"], OTHER_COLOUR)[1] if not private else OTHER_COLOUR[1]
+    return {"rows": rows, "buttons": buttons, "note": note, "private": private, "blocked": blocked,
+            "swatch": "#3a372f" if blocked else swatch}
+
+
+def _calendar_detail(b, user, staff, admin, back):
+    """The details for one booking, as a <template> (the page's fallback when
+    the side panel cannot load)."""
+    parts = _booking_parts(b, user, staff, admin, back)
+    rows, buttons, note = parts["rows"], parts["buttons"], parts["note"]
     return Template(
-        Div(Span(cls="cd-swatch", style=f"background:{'#3a372f' if blocked else swatch}"),
+        Div(Span(cls="cd-swatch", style=f'background:{parts["swatch"]}'),
             Div(H3(b["resource_name"]),
                 Div(f'{_pretty_date(b["booking_date"], "%A %d %B")} · {b["start_time"]}–{b["end_time"]}',
                     cls="cd-when")),
@@ -2233,28 +2559,319 @@ def _calendar_detail(b, user, staff, admin, back):
 
 
 
-def _view_toggle(view, query=""):
-    extra = f"&{query}" if query else ""
-    return Div(A("Day", href=f"/availability?view=day{extra}", aria_current="true" if view == "day" else None),
-               A("Week", href=f"/availability?view=week{extra}", aria_current="true" if view == "week" else None),
-               cls="cal-toggle", role="group", aria_label="View")
-
-
-def _availability_day(session, d, rtype):
+# ---------------- The booking side panel ----------------
+# Clicking any booked time (dashboard calendar, Book a room's week) opens the
+# same slide-in panel as "More info": the booking first (only what this person
+# may see, with the actions they may take), then the room and where it is.
+def _booking_panel(b, session, back):
     user = current_user(session)
     staff, admin = is_staff(session), is_admin(session)
-    notices = []
-    day = parse_date(d)
-    if d and day is None:
-        notices.append(Alert("That date was not valid, so today is shown instead.", "warn"))
-    d = (day or date.today()).isoformat()
-    types = type_names()
-    if rtype and rtype not in types:
-        notices.append(Alert("Unknown resource type ignored; showing all types.", "warn"))
-        rtype = ""
+    parts = _booking_parts(b, user, staff, admin, back)
+    r = get_resource(b["resource_id"]) or {}
+    features = [f.strip() for f in (r.get("features") or "").split(",") if f.strip()]
+    status = ("Out of use" if parts["blocked"] else "Booked" if parts["private"] else
+              STATUS_LABELS.get(b["status"], b["status"]))
+    where = " · ".join(x for x in (b["building"], r.get("floor"), b["room_code"]) if x)
+    return Div(
+        Div(Span(cls="ri-swatch", style=f'background:{parts["swatch"]}'),
+            Div(H2(b["resource_name"]),
+                Div(f'{_pretty_date(b["booking_date"], "%A %d %B")} · {b["start_time"]}–{b["end_time"]}',
+                    cls="ri-where")),
+            Button("×", type="button", cls="ri-close", aria_label="Close"),
+            cls="ri-head"),
+        Div(Span(status, cls="badge " + ("completed" if parts["blocked"] or parts["private"]
+                                         else b["status"])), cls="ri-status"),
+        P(parts["note"], cls="ri-notes") if parts["note"] else None,
+        Dl(*[x for k, v in parts["rows"] for x in (Dt(k), Dd(v))], cls="ri-facts"),
+        Div(*parts["buttons"], cls="ri-actions") if parts["buttons"] else None,
+        Div(H3("The room"),
+            Div(where, cls="ri-where"),
+            P(f'{r.get("capacity", "?")} {"person" if r.get("capacity") == 1 else "people"} · '
+              f'{rule_for(b["resource_type"]).summary}', cls="ri-where"),
+            Div(*[Span(f, cls="ri-chip") for f in features], cls="ri-chips") if features else None,
+            Div(_info_button({"resource_id": b["resource_id"], "resource_name": b["resource_name"]},
+                             label="More about this room"), cls="ri-actions", style="margin-top:10px"),
+            cls="ri-section"),
+        Div(H3("Where it is"),
+            Div(Iframe(src=MAZEMAP_URL, title=f'Campus map around {b["building"]}', loading="lazy",
+                       referrerpolicy="no-referrer", allow="fullscreen"), cls="ri-mapframe"),
+            A(_icon_map(), "View on campus map", href=MAZEMAP_URL, target="_blank", rel="noopener noreferrer",
+              cls="btn btn-ghost ri-map"),
+            cls="ri-section"),
+        cls="ri",
+    )
+
+
+@rt("/bookings/{bid}/panel")
+def get(bid: int, session, back: str = "/"):
+    b = get_booking(bid)
+    user = current_user(session)
+    # Someone else's request is not public; everything else follows the privacy rules above.
+    if not b or (b["status"] == "pending" and b["user_id"] != user["user_id"] and not is_admin(session)):
+        return HTMLResponse('<div class="ri"><p class="muted">That booking could not be found.</p></div>',
+                            status_code=404)
+    return HTMLResponse(to_xml(_booking_panel(b, session, _back(back))))
+
+
+# ---------------- Book a room: one search, three views ----------------
+# Finding and booking used to be spread over four pages (Find a space,
+# Availability, Resources, New booking). They are now one page: a single
+# search bar (date, time, people, type, building, text) drives three views
+# of the same rooms:
+#   List  - every matching room, free or booked for your time, best first
+#   Day   - each room's booked slots for the chosen date
+#   Week  - the calendar: click a booking for details, an empty slot to book
+# "Book" then opens a short confirm step with the room and time filled in.
+BOOK_VIEWS = {"list": "List", "day": "Day", "week": "Week"}
+BOOK_PAGE_SIZE = 25
+BOOK_TYPE_ORDER = {"Study Room": 0, "Group-Work Space": 1, "Computer Lab": 2, "Academic Support Session": 3,
+                   "Classroom": 4, "Lecture Hall": 5, "Specialist Equipment": 6}
+
+
+def _book_params(view="list", d="", start="", end="", at="", people="", rtype="", building="", q="",
+                 access="", taken="", rid="", week="", hours="", limit=""):
+    """Tidy the search from the address bar into one dictionary every view reads."""
+    day0, start0, end0 = _default_slot()
+    if at and not start:                               # a click on the week calendar
+        slot = _slot_from(d, at)
+        if slot:
+            d, start, end = slot
+    d = d if parse_date(d) else (week if parse_date(week) else day0)
+    start, end = (start or start0).strip(), (end or end0).strip()
+    return {
+        "view": view if view in BOOK_VIEWS else "list", "d": d, "start": start, "end": end,
+        "people": parse_int(people, default=None, max_val=999), "rtype": rtype.strip(), "building": building.strip(),
+        "q": q.strip()[:80], "access": "1" if access else "", "taken": "1" if taken else "",
+        "rid": str(parse_int(rid, default="")), "week": week if parse_date(week) else d,
+        "hours": "all" if hours == "all" else "", "limit": parse_int(limit, default=BOOK_PAGE_SIZE, max_val=500),
+    }
+
+
+def _book_url(p, **changes):
+    """The address of the Book a room page for this search, with some values changed."""
+    v = {**p, **changes}
+    keys = ("view", "d", "start", "end", "people", "rtype", "building", "q", "access", "taken", "rid", "week",
+            "hours")
+    parts = [f"{k}={quote_plus(str(v[k]))}" for k in keys if v.get(k) not in (None, "", "None")]
+    if v.get("limit") and v["limit"] != BOOK_PAGE_SIZE:
+        parts.append(f'limit={v["limit"]}')
+    return "/book?" + "&".join(parts)
+
+
+def _filter_rooms(resources, p):
+    """The rooms that match the search's type, building, text, size and access."""
+    q = p["q"].lower()
+    out = []
+    for r in resources:
+        if p["rtype"] and r["resource_type"] != p["rtype"]:
+            continue
+        if p["building"] and r["building"] != p["building"]:
+            continue
+        if p["access"] and "step-free" not in f'{r.get("features") or ""} {r.get("notes") or ""}'.lower():
+            continue
+        if q and q not in " ".join(str(x) for x in (r["resource_name"], r["building"], r["room_code"],
+                                                     r["resource_type"], r.get("features") or "",
+                                                     r.get("notes") or "", r.get("department") or "")).lower():
+            continue
+        out.append(r)
+    return out
+
+
+def _confirm_url(r, p):
+    """The short confirm step for this room and the search's time."""
+    url = f'/bookings/new?resource_id={r["resource_id"]}&d={p["d"]}&at={p["start"]}&until={p["end"]}'
+    return url + (f'&people={p["people"]}' if p.get("people") else "")
+
+
+def _book_header(session, p, resources):
+    """Tabs for the three views and the search bar they share."""
+    view = p["view"]
+    types = sorted({r["resource_type"] for r in resources})
+    buildings = sorted({r["building"] for r in resources if r["building"]})
+    tabs = Div(*[A(label, href=_book_url(p, view=v, limit=BOOK_PAGE_SIZE),
+                   aria_current="true" if v == view else None) for v, label in BOOK_VIEWS.items()],
+               cls="cal-toggle", role="group", aria_label="View")
+    timed = view == "list"
+    fields = [
+        Field("d", value=p["d"], type="date", label="Date" if view != "week" else "Week of",
+              min=date.today().isoformat() if view == "list" else None),
+        Field("start", value=p["start"], type="time", step=1800, label="From", data_future_on="d") if timed else None,
+        Field("end", value=p["end"], type="time", step=1800, label="Until", data_after="start") if timed else None,
+        Field("people", value=str(p["people"] or ""), type="number", min=1, max=999, label="People",
+              placeholder="any"),
+        SelectField("rtype", types, value=p["rtype"], blank="Any type", label="Type"),
+        SelectField("building", buildings, value=p["building"], blank="Any building", label="Building"),
+        Field("q", value=p["q"], type="search", label="Search", placeholder="Room, code or equipment"),
+    ]
+    quick = Div(
+        Span("Quick:", cls="bq-label"),
+        *[Button(label, type="button", cls="chip", data_preset=key) for key, label in
+          (("now", "Now"), ("hour", "In 1 hour"), ("afternoon", "This afternoon"), ("tomorrow", "Tomorrow 10:00"))],
+        Span("For:", cls="bq-label"),
+        *[Button(label, type="button", cls="chip", data_duration=str(mins),
+                 aria_current="true" if minutes_between(p["start"], p["end"]) == mins else None)
+          for mins, label in ((30, "30 min"), (60, "1 hr"), (120, "2 hrs"), (180, "3 hrs"))],
+        cls="book-quick") if timed else None
+    form = Form(
+        Hidden(name="view", value=view),
+        Hidden(name="rid", value=p["rid"]) if p["rid"] and view == "week" else None,
+        Div(*[f for f in fields if f is not None], cls="book-bar"),
+        Div(Label(Input(type="checkbox", name="access", value="1", checked=bool(p["access"])), " Step-free access",
+                  cls="rp-toggle"),
+            Label(Input(type="checkbox", name="taken", value="1", checked=bool(p["taken"])), " Show booked rooms too",
+                  cls="rp-toggle") if timed else None,
+            Button("Search", cls="btn btn-primary"),
+            A("Clear", href=f"/book?view={view}", cls="btn btn-ghost"),
+            cls="book-actions"),
+        quick,
+        method="get", action="/book", cls="book-form", id="book-form",
+    )
+    return [tabs, Div(form, cls="card book-card")]
+
+
+def _book_again(user, resources):
+    """The rooms this person books most, as one-tap shortcuts."""
+    from collections import Counter
+    history = list_bookings(upcoming=None, user_id=user["user_id"], limit=60)
+    counts = Counter(b["resource_id"] for b in history if b["status"] in ("confirmed", "completed"))
+    by_id = {r["resource_id"]: r for r in resources}
+    return [by_id[rid] for rid, _ in counts.most_common(4) if rid in by_id][:3]
+
+
+def _book_list(session, p, msg="", kind="info"):
+    user = current_user(session)
+    staff, admin = is_staff(session), is_admin(session)
+    everything = _bookable(list_resources(active_only=True), user["role"])
+    rooms = _filter_rooms(everything, p)
+    blocks = [Alert(msg, kind)] if msg else []
+    blocks += _book_header(session, p, everything)
+    n = p["people"] or 1
+    err = booking_error(p["d"], p["start"], p["end"], open_hour=OPEN_HOUR, close_hour=CLOSE_HOUR)
+    if not admin:
+        again = _book_again(user, everything)
+        if again:
+            blocks.append(Div(Span("Book again:", cls="bq-label"),
+                              *[A(f'{r["icon"]} {r["resource_name"]}', href=_confirm_url(r, p), cls="chip")
+                                for r in again], cls="book-again"))
+    if err:
+        blocks.append(Alert(err, "error"))
+        return Page("Book a room", *blocks, subtitle="Search once, then see the list, the day or the week.",
+                    active="/book", user=user)
+
+    got = _together(taken=lambda: booked_resource_ids(p["d"], p["start"], p["end"]),
+                    blocked=lambda: blocked_resources(p["d"], p["start"], p["end"]))
+    slots = slots_on(p["d"])
+    dept = _department(session)
+    free, busy = [], []
+    left_out = {"too small": 0, "closed or too long then": 0, "already booked": 0}
+    for r in rooms:
+        rid, rule = r["resource_id"], rule_for(r["resource_type"])
+        if r["capacity"] < n:
+            left_out["too small"] += 1
+            continue
+        problem = None if admin else slot_problem(rule, p["start"], p["end"])
+        if rid in got["blocked"]:
+            busy.append((r, "Out of use", got["blocked"][rid]))
+        elif rid in got["taken"]:
+            until = max((s["end_time"] for s in slots.get(rid, [])
+                         if s["start_time"] < p["end"] and s["end_time"] > p["start"]), default="")
+            busy.append((r, "Booked", f"until {until}" if until else ""))
+            left_out["already booked"] += 1
+        elif problem:
+            left_out["closed or too long then"] += 1
+            busy.append((r, problem, ""))
+        else:
+            nxt = min((s["start_time"] for s in slots.get(rid, []) if s["start_time"] >= p["end"]), default=None)
+            closes = None if rule.always_open else f"{rule.close_hour:02d}:00"
+            free.append((r, f"Free until {nxt}" if nxt else (f"Free until {closes}" if closes else "Free all evening")))
+    if p["people"]:
+        # A group size was given: the smallest room that fits comes first.
+        order = {r["resource_id"]: i for i, r in
+                 enumerate(rank_spaces([r for r, _ in free], n, p["building"], None if admin else dept))}
+        free.sort(key=lambda x: order.get(x[0]["resource_id"], 0))
+    else:
+        # No size given: rooms people book most first, equipment last, then your
+        # own department, the preferred building and the name.
+        free.sort(key=lambda x: (BOOK_TYPE_ORDER.get(x[0]["resource_type"], 9),
+                                 not admin and outside_department(dept, x[0]["department"]),
+                                 bool(p["building"]) and x[0]["building"] != p["building"],
+                                 x[0]["resource_name"]))
+    need_ok = sum(1 for r, _ in free if not admin and outside_department(dept, r["department"]))
+
+    def row(r, state, note, is_free, best=False):
+        rule = rule_for(r["resource_type"])
+        needs = not admin and outside_department(dept, r["department"])
+        if admin:
+            act = A("Block", href=f'/blocks/new?resource_id={r["resource_id"]}&d={p["d"]}&at={p["start"]}',
+                    cls="btn btn-ghost btn-sm")
+        elif is_free:
+            act = A("Request" if needs else "Book", href=_confirm_url(r, p),
+                    cls="btn btn-primary btn-sm" if best or not needs else "btn btn-ghost btn-sm")
+        elif state == "Booked":
+            act = A("Join waitlist", cls="btn btn-ghost btn-sm",
+                    href=f'/waitlist/join?rid={r["resource_id"]}&d={p["d"]}&start={p["start"]}&end={p["end"]}'
+                         f'&back=/waitlist')
+        else:
+            act = None
+        where = " · ".join(x for x in (r["building"], r.get("floor"), r["room_code"]) if x)
+        return Div(
+            Span(r["icon"], cls="rp-icon", aria_hidden="true"),
+            Div(Div(r["resource_name"], Span("Best match", cls="badge confirmed bm") if best else None, cls="bl-name"),
+                Div(where, cls="bl-meta"),
+                Div(f'{r["resource_type"]} · {r["capacity"]} {"person" if r["capacity"] == 1 else "people"}'
+                    f' · {rule.hours_text}' + (" · staff only" if rule.staff_only else ""), cls="bl-meta"),
+                Div(f'{r["department"]} · needs admin approval', cls="rp-rule approval") if needs else None,
+                cls="bl-text"),
+            Div(Span(state if not is_free else "Free", cls="badge " + ("confirmed" if is_free else "cancelled"
+                                                                       if state == "Booked" else "completed")),
+                Div(note, cls="bl-note") if note else None, cls="bl-state"),
+            Div(act, _info_button(r, label="Info"), cls="row-actions bl-act"),
+            cls="bl-row" + (" best" if best else "") + ("" if is_free else " busy"))
+
+    rows = [row(r, "Free", note, True, best=(i == 0 and bool(p["people"]))) for i, (r, note) in enumerate(free)]
+    if p["taken"]:
+        rows += [row(r, state, note, False) for r, state, note in busy]
+    total = len(rows)
+    shown = rows[:p["limit"]]
+    when = f'{_pretty_date(p["d"], "%A %d %B")}, {p["start"]}–{p["end"]}'
+    summary = (f"{len(free)} free" + (f" · {need_ok} need approval" if need_ok else "")
+               + (f" · for {n} {'person' if n == 1 else 'people'}" if p["people"] else ""))
+    why = ", ".join(f"{v} {k}" for k, v in left_out.items() if v)
+    suggestions = None
+    if not free:
+        def later(h):
+            s, e = minutes_between("00:00", p["start"]) + h * 60, minutes_between("00:00", p["end"]) + h * 60
+            if e > 24 * 60:
+                return None
+            return A(f"{h} hr later", cls="chip",
+                     href=_book_url(p, start=f"{s // 60:02d}:{s % 60:02d}", end=f"{e // 60:02d}:{e % 60:02d}"))
+        tomorrow = (parse_date(p["d"]) + timedelta(days=1)).isoformat()
+        suggestions = Div(Span("Nothing free then. Try:", cls="bq-label"), later(1), later(2),
+                          A("Same time tomorrow", href=_book_url(p, d=tomorrow), cls="chip"), cls="book-again")
+    blocks.append(Card(
+        f"{summary} · {when}",
+        suggestions,
+        Div(*shown, cls="bl-list") if shown else P("No rooms match. Try fewer filters.", cls="muted"),
+        A(f"Show {min(BOOK_PAGE_SIZE, total - len(shown))} more", href=_book_url(p, limit=p["limit"] + BOOK_PAGE_SIZE),
+          cls="rp-more", style="display:block;text-align:center;text-decoration:none") if total > len(shown) else None,
+        P(f"Left out: {why}." + ("" if p["taken"] else " "),
+          A("Show booked rooms too", href=_book_url(p, taken="1")) if not p["taken"] and left_out["already booked"]
+          else None, cls="cal-more") if why else None,
+        hint=("Smallest room that fits first; your own department's before others" if p["people"]
+              else "Add how many people to see the best fit first")))
+    return Page("Book a room", *blocks, subtitle="Search once, then see the list, the day or the week.",
+                active="/book", user=user)
+
+
+def _book_day(session, p):
+    user = current_user(session)
+    staff, admin = is_staff(session), is_admin(session)
+    everything = list_resources(active_only=True)
+    rooms = [r for r in _filter_rooms(everything, p) if r["capacity"] >= (p["people"] or 1)]
+    d = p["d"]
     rows = []
     booked = slots_on(d)                        # one query for every resource's slots
-    for r in list_resources(active_only=True, rtype=rtype):
+    for r in rooms:
         slots = booked.get(r["resource_id"], [])
         used = sum(_hours(s["start_time"], s["end_time"]) for s in slots)
         rule = rule_for(r["resource_type"])
@@ -2270,57 +2887,43 @@ def _availability_day(session, d, rtype):
             Cell(f'{r["icon"]} {r["resource_name"]}', f'{r["building"]} {r["room_code"]} · {rule.hours_text}'),
             Td(*slot_spans),
             Td(f'{max((rule.close_hour - rule.open_hour) - used, 0):g} hrs free'),
-            Td(A("Week", href=f'/availability?view=week&rid={r["resource_id"]}&week={d}', cls="btn btn-ghost btn-sm"),
-               A("Block", href=f'/blocks/new?resource_id={r["resource_id"]}&d={d}', cls="btn btn-ghost btn-sm")
-               if admin else
-               Span("Staff only", cls="badge completed") if rule.staff_only and not staff else
-               A("Book", href=f'/bookings/new?resource_id={r["resource_id"]}&d={d}', cls="btn btn-primary btn-sm"),
-               cls="row-actions"),
+            # The buttons sit in a flex row INSIDE the cell: making the cell itself
+            # a flex box takes it out of the table layout and breaks the row lines.
+            Td(Div(_info_button(r, label="Info"),
+                   A("Week", href=_book_url(p, view="week", rid=str(r["resource_id"]), week=d),
+                     cls="btn btn-ghost btn-sm"),
+                   A("Block", href=f'/blocks/new?resource_id={r["resource_id"]}&d={d}', cls="btn btn-ghost btn-sm")
+                   if admin else
+                   Span("Staff only", cls="badge completed") if rule.staff_only and not staff else
+                   A("Book", href=f'/bookings/new?resource_id={r["resource_id"]}&d={d}', cls="btn btn-primary btn-sm"),
+                   cls="row-actions", style="flex-wrap:nowrap")),
         ))
-    form = Form(
-        Hidden(name="view", value="day"),
-        Field("d", value=d, type="date", label="Date"),
-        SelectField("rtype", types, value=rtype, blank="All types", label="Resource type"),
-        Button("Search", cls="btn btn-primary", style="align-self:flex-end"),
-        cls="filters", method="get", action="/availability",
-    )
     pretty = _pretty_date(d, "%A %d %B %Y")
     return Page(
-        "Availability", _view_toggle("day"), *notices, Card("Filters", form),
-        Card(f"Resources on {pretty}", DataTable(["Resource", "Booked slots", "Free hours", ""], rows,
-                                                    empty_msg="No active resources match that filter.")),
-        subtitle="Check free and booked slots by day, or switch to the week.",
-        active="/availability", user=user,
+        "Book a room", *_book_header(session, p, everything),
+        Card(f"{len(rooms)} rooms on {pretty}", DataTable(["Resource", "Booked slots", "Free hours", ""], rows,
+                                                           empty_msg="No rooms match. Try fewer filters.")),
+        subtitle="Search once, then see the list, the day or the week.",
+        active="/book", user=user,
     )
 
 
-def _availability_week(session, week, building, rtype, rid, hours, msg="", kind="info"):
+def _book_week(session, p, msg="", kind="info"):
     user = current_user(session)
     staff, admin = is_staff(session), is_admin(session)
     today = date.today()
-    monday = (parse_date(week) or today)
+    monday = parse_date(p["week"]) or parse_date(p["d"]) or today
     monday -= timedelta(days=monday.weekday())
     days = [monday + timedelta(days=i) for i in range(7)]
 
     got = _together(resources=lambda: list_resources(active_only=True),
                     rows=lambda: bookings_between(days[0].isoformat(), days[-1].isoformat()))
     resources = got["resources"]
-    buildings = sorted({r["building"] for r in resources if r["building"]})
-    types = sorted({r["resource_type"] for r in resources})
-    building = building if building in buildings else ""
-    rtype = rtype if rtype in types else ""
-    chosen = next((r for r in resources if str(r["resource_id"]) == rid), None)
-    shown = [r for r in resources if (not building or r["building"] == building)
-             and (not rtype or r["resource_type"] == rtype)]
-    if chosen and chosen not in shown:
-        chosen = None
+    shown = [r for r in _filter_rooms(resources, p) if r["capacity"] >= (p["people"] or 1)]
+    chosen = next((r for r in resources if str(r["resource_id"]) == p["rid"]), None)
     keep = {r["resource_id"] for r in ([chosen] if chosen else shown)}
-    full = hours == "all"
-
-    params = (("building", building), ("rtype", rtype),
-              ("rid", str(chosen["resource_id"]) if chosen else ""), ("hours", "all" if full else ""))
-    query = "&".join(f"{k}={quote_plus(v)}" for k, v in params if v)
-    here = f"/availability?view=week&week={monday.isoformat()}" + (f"&{query}" if query else "")
+    full = p["hours"] == "all"
+    here = _book_url(p, view="week", week=monday.isoformat())
 
     events, details = [], []
     for b in got["rows"]:
@@ -2344,14 +2947,16 @@ def _availability_week(session, week, building, rtype, rid, hours, msg="", kind=
             "title": b["resource_name"], "sub": f'{b["start_time"]}–{b["end_time"]} · {who}',
             "colours": colours, "cls": cls, "detail": f'd-{b["booking_id"]}',
             "tip": f'{b["resource_name"]}, {b["start_time"]}–{b["end_time"]}: {who}',
+            # Clicking it opens the side panel (the <template> is the fallback).
+            "panel": f'/bookings/{b["booking_id"]}/panel?back={quote_plus(here)}',
         })
         details.append(_calendar_detail(b, user, staff, admin, here))
 
     # Compact by default: 08:00-20:00, or the chosen resource's opening hours.
     closed = None
     first, last = 8, 20
-    if chosen or rtype:
-        rule = rule_for(chosen["resource_type"] if chosen else rtype)
+    if chosen or p["rtype"]:
+        rule = rule_for(chosen["resource_type"] if chosen else p["rtype"])
         closed = (rule.open_hour, rule.close_hour)
         if not rule.always_open:
             first, last = rule.open_hour, rule.close_hour
@@ -2360,28 +2965,22 @@ def _availability_week(session, week, building, rtype, rid, hours, msg="", kind=
     timed = [e for e in events if e["end"] - e["start"] < 12 * 60]
     outside = sum(1 for e in timed if e["start"] < first * 60 or e["end"] > last * 60)
 
-    target = "/blocks/new" if admin else "/bookings/new"
-    new_url = target + (f'?resource_id={chosen["resource_id"]}' if chosen else "")
+    # An empty slot: admins block it; everyone else books it (the chosen room,
+    # or the list of rooms free at that time).
+    if admin:
+        new_url = "/blocks/new" + (f'?resource_id={chosen["resource_id"]}' if chosen else "")
+    elif chosen:
+        new_url = f'/bookings/new?resource_id={chosen["resource_id"]}'
+    else:
+        new_url = _book_url({**p, "d": "", "start": "", "end": "", "week": ""}, view="list")
     now = datetime.now()
 
     def week_link(label, d):
-        return A(label, href=f"/availability?view=week&week={d.isoformat()}" + (f"&{query}" if query else ""),
+        return A(label, href=_book_url(p, view="week", week=d.isoformat(), d=d.isoformat()),
                  cls="btn btn-ghost btn-sm")
 
-    picker = [("", "All resources")] + [(str(r["resource_id"]), r["resource_name"]) for r in shown]
-    filters = Form(
-        Hidden(name="view", value="week"), Hidden(name="week", value=monday.isoformat()),
-        SelectField("building", buildings, value=building, blank="All buildings", label="Building"),
-        SelectField("rtype", types, value=rtype, blank="All types", label="Resource type"),
-        SelectField("rid", picker, value=str(chosen["resource_id"]) if chosen else "", label="Resource"),
-        Hidden(name="hours", value="all" if full else ""),
-        Button("Show", cls="btn btn-primary"),
-        cls="filters", method="get", action="/availability",
-    )
     title = f'{days[0].strftime("%d %b")} – {days[-1].strftime("%d %b %Y")}'
-    hours_q = "&".join(f"{k}={quote_plus(v)}" for k, v in params[:3] if v)
-    hours_link = (f"/availability?view=week&week={monday.isoformat()}" + (f"&{hours_q}" if hours_q else "")
-                  + ("" if full else "&hours=all"))
+    hours_link = _book_url(p, view="week", week=monday.isoformat(), hours="" if full else "all")
     bar = Div(H2(title), Span(cls="spacer"),
               week_link("← Previous", monday - timedelta(days=7)), week_link("This week", today),
               week_link("Next →", monday + timedelta(days=7)),
@@ -2397,37 +2996,53 @@ def _availability_week(session, week, building, rtype, rid, hours, msg="", kind=
                  Span(I(style="box-shadow:inset 0 0 0 2px #161616"), "Yours"),
                  Span("Click a booking for details · click an empty slot to " + ("block it" if admin else "book it")),
                  cls="wcal-legend")
-    hint = (f'{chosen["resource_name"]}: {rule_for(chosen["resource_type"]).summary}' if chosen
-            else "Pick a resource to see only its week, with its closed hours shaded")
+    focus = (Div(Span(f'Showing only {chosen["resource_name"]}: {rule_for(chosen["resource_type"]).summary}'),
+                 _info_button(chosen, label="Info"),
+                 A("Show all rooms", href=_book_url(p, view="week", rid=""), cls="btn btn-ghost btn-sm"),
+                 cls="alert info", style="display:flex;gap:10px;align-items:center;flex-wrap:wrap")
+             if chosen else None)
     return Page(
-        "Availability", _view_toggle("week", query), *([Alert(msg, kind)] if msg else []),
-        Card("Filters", filters),
-        Card("Week", bar,
+        "Book a room", *([Alert(msg, kind)] if msg else []), *_book_header(session, p, resources), focus,
+        Card(f"Week · {len(keep)} room{'s' if len(keep) != 1 else ''}", bar,
              WeekCalendar(days, first, last, events, today=today,
                           now_minutes=now.hour * 60 + now.minute, closed=closed, new_url=new_url),
-             more, legend, hint=hint),
+             more, legend, hint="Pick a room's Week button to see only that room"),
         *details, CalendarDialog(),
-        subtitle=("Every booking and block across campus, week by week." if staff
-                  else "Your bookings and what is already taken, week by week."),
-        active="/availability", user=user,
-        actions=[_new_action(session)],
+        subtitle="Search once, then see the list, the day or the week.",
+        active="/book", user=user,
     )
 
 
-@rt("/availability")
-def get(session, view: str = "day", d: str = "", rtype: str = "", week: str = "", building: str = "",
-        rid: str = "", hours: str = "", msg: str = "", kind: str = "info"):
+@rt("/book")
+def get(session, view: str = "list", d: str = "", start: str = "", end: str = "", at: str = "", people: str = "",
+        rtype: str = "", building: str = "", q: str = "", access: str = "", taken: str = "", rid: str = "",
+        week: str = "", hours: str = "", limit: str = "", msg: str = "", kind: str = "info"):
     _sweep_no_shows()
-    if view == "week":
-        return _availability_week(session, week or d, building, rtype, rid, hours, msg, kind)
-    return _availability_day(session, d, rtype)
+    p = _book_params(view, d, start, end, at, people, rtype, building, q, access, taken, rid, week, hours, limit)
+    if p["view"] == "week":
+        return _book_week(session, p, msg, kind)
+    if p["view"] == "day":
+        return _book_day(session, p)
+    return _book_list(session, p, msg, kind)
+
+
+# The pages this replaced: old links and bookmarks still work.
+@rt("/find")
+def get(req):
+    q = req.url.query
+    return RedirectResponse("/book?view=list" + (f"&{q}" if q else ""), status_code=303)
+
+
+@rt("/availability")
+def get(req):
+    q = req.url.query
+    return RedirectResponse("/book?" + (q if "view=" in q else "view=day" + (f"&{q}" if q else "")), status_code=303)
 
 
 @rt("/calendar")
 def get(req):
-    """The calendar used to be its own page; it is now Availability's week view."""
     q = req.url.query
-    return RedirectResponse("/availability?view=week" + (f"&{q}" if q else ""), status_code=303)
+    return RedirectResponse("/book?view=week" + (f"&{q}" if q else ""), status_code=303)
 
 
 # ---------------- Reports (staff only) ----------------

@@ -30,6 +30,7 @@ def activity(monkeypatch):
     monkeypatch.setattr(main, "_freed", Recorder())
     monkeypatch.setattr(main, "_refresh_waitlist", Recorder())
     monkeypatch.setattr(main, "_sweep_no_shows", Recorder())
+    monkeypatch.setattr(main, "my_waitlist", lambda *a, **kw: [])
     monkeypatch.setattr(main, "offers_for", lambda user_id: [])
     return log
 
@@ -695,7 +696,7 @@ def week(monkeypatch):
 
 def test_students_see_others_bookings_without_names(client, sign_in_as, week):
     sign_in_as(STUDENT)
-    page = client.get("/availability?view=week").text
+    page = client.get("/book?view=week").text
     assert "Secret Person" not in page and "Private reason" not in page
     assert "Booked" in page and "My revision" in page           # their own booking in full
     assert "Hidden request" not in page                          # someone else's request is not shown
@@ -704,7 +705,7 @@ def test_students_see_others_bookings_without_names(client, sign_in_as, week):
 
 def test_staff_see_who_booked_but_not_others_requests(client, sign_in_as, week):
     sign_in_as(STAFF)
-    page = client.get("/availability?view=week").text
+    page = client.get("/book?view=week").text
     assert "Secret Person" in page and "Private reason" in page
     assert "Hidden request" not in page
     assert "to=cancelled" not in page.split("d-2")[1].split("</template>")[0]   # cannot cancel someone else's
@@ -712,7 +713,7 @@ def test_staff_see_who_booked_but_not_others_requests(client, sign_in_as, week):
 
 def test_admins_can_act_from_the_calendar(client, sign_in_as, week):
     sign_in_as(ADMIN)
-    page = client.get("/availability?view=week").text
+    page = client.get("/book?view=week").text
     assert "Hidden request" in page and "Approve" in page and "Remove block" in page
     assert 'data-new-url="/blocks/new"' in page                  # an empty slot starts a block
 
@@ -721,18 +722,23 @@ def test_actions_from_the_calendar_return_to_it(client, sign_in_as, monkeypatch)
     sign_in_as(STUDENT)
     monkeypatch.setattr(main, "get_booking", lambda bid: booking("student-1"))
     monkeypatch.setattr(main, "set_booking_status", Recorder())
-    r = client.post("/bookings/7/status?to=cancelled&back=/availability?view=week%26week=2026-12-07")
-    assert where(r).startswith("/availability?view=week&week=2026-12-07&msg=Booking cancelled.")
+    r = client.post("/bookings/7/status?to=cancelled&back=/book?view=week%26week=2026-12-07")
+    assert where(r).startswith("/book?view=week&week=2026-12-07&msg=Booking cancelled.")
     r = client.post("/bookings/7/status?to=cancelled&back=https://evil.example")
     assert where(r).startswith("/bookings?")
 
 
 def test_a_clicked_slot_opens_the_booking_form_there(client, sign_in_as, monkeypatch):
     sign_in_as(STUDENT)
-    monkeypatch.setattr(main, "list_resources", lambda **kw: [])
+    monkeypatch.setattr(main, "get_resource", lambda rid: {**ROOM, "building": "Library", "room_code": "LIB-101",
+                                                           "capacity": 6, "icon": "", "floor": ""})
     monkeypatch.setattr(main, "my_overlaps", lambda *a: [])
-    page = client.get(f"/bookings/new?d={TOMORROW}&at=14:30").text
+    page = client.get(f"/bookings/new?resource_id=3&d={TOMORROW}&at=14:30").text
     assert f'value="{TOMORROW}"' in page and 'value="14:30"' in page and 'value="15:30"' in page
+    assert "Confirm your booking" in page and "Study Room A" in page
+    # No room chosen yet (a click on the whole-campus week): go and pick one for that time.
+    r = client.get(f"/bookings/new?d={TOMORROW}&at=14:30")
+    assert where(r) == f"/book?view=list&d={TOMORROW}&start=14:30&end=15:30"
 
 
 def test_a_slot_in_the_past_is_ignored():
@@ -748,15 +754,16 @@ def test_a_slot_in_the_past_is_ignored():
 def test_students_do_not_see_the_admin_menus(client, sign_in_as, monkeypatch):
     sign_in_as(STUDENT)
     monkeypatch.setattr(main, "list_resources", lambda **kw: [])
-    page = client.get("/find").text
-    assert "Find a space" in page and "New booking" in page
+    monkeypatch.setattr(main, "list_bookings", lambda **kw: [])
+    page = client.get("/book?d=2000-01-01").text                  # (a past date: no database search runs)
+    assert "Book a room" in page and "Waitlist" in page
     assert "Activity log" not in page and 'href="/requests"' not in page and 'href="/reports"' not in page
 
 
 def test_admins_see_manage_but_not_new_booking(client, sign_in_as, monkeypatch):
     sign_in_as(ADMIN)
     monkeypatch.setattr(main, "list_resources", lambda **kw: [])
-    page = client.get("/find").text
+    page = client.get("/book?d=2000-01-01").text
     assert "Activity log" in page and 'href="/requests"' in page and "Block a resource" in page
     assert 'href="/bookings/new"' not in page
 
@@ -773,7 +780,10 @@ def test_find_lists_free_spaces_that_fit_best_first(client, sign_in_as, monkeypa
         _space(1, "Big Hall", 40), _space(2, "Snug Room", 4), _space(3, "Pod", 1), _space(4, "Taken Room", 4),
         _space(5, "Camera", 1, rtype="Specialist Equipment")])
     monkeypatch.setattr(main, "booked_resource_ids", lambda *a, **kw: {4})
-    page = client.get(f"/find?d={TOMORROW}&start=10:00&end=12:00&people=3").text
+    monkeypatch.setattr(main, "blocked_resources", lambda *a, **kw: {})
+    monkeypatch.setattr(main, "slots_on", lambda d: {})
+    monkeypatch.setattr(main, "list_bookings", lambda **kw: [])
+    page = client.get(f"/book?view=list&d={TOMORROW}&start=10:00&end=12:00&people=3").text
     assert page.index("Snug Room") < page.index("Big Hall")           # smallest that fits first
     assert "Pod" not in page.split("Left out")[0] and "Taken Room" not in page.split("Left out")[0]
     assert "2 too small" in page and "1 already booked" in page        # the pod and the camera; the taken room
@@ -785,15 +795,19 @@ def test_find_step_free_filter(client, sign_in_as, monkeypatch):
     monkeypatch.setattr(main, "list_resources", lambda **kw: [
         _space(1, "Stairs Room", 4), _space(2, "Level Room", 4, notes="Step-free access")])
     monkeypatch.setattr(main, "booked_resource_ids", lambda *a, **kw: set())
-    page = client.get(f"/find?d={TOMORROW}&start=10:00&end=11:00&people=1&access=1").text
+    monkeypatch.setattr(main, "blocked_resources", lambda *a, **kw: {})
+    monkeypatch.setattr(main, "slots_on", lambda d: {})
+    monkeypatch.setattr(main, "list_bookings", lambda **kw: [])
+    page = client.get(f"/book?view=list&d={TOMORROW}&start=10:00&end=11:00&people=1&access=1").text
     assert "Level Room" in page and "Stairs Room" not in page
 
 
 def test_find_rejects_a_time_in_the_past(client, sign_in_as, monkeypatch):
     sign_in_as(STUDENT)
     monkeypatch.setattr(main, "list_resources", lambda **kw: [])
+    monkeypatch.setattr(main, "list_bookings", lambda **kw: [])
     yesterday = (date.today() - timedelta(days=1)).isoformat()
-    assert "cannot be in the past" in client.get(f"/find?d={yesterday}&start=10:00&end=11:00").text
+    assert "cannot be in the past" in client.get(f"/book?view=list&d={yesterday}&start=10:00&end=11:00").text
 
 
 # ---------------- changing a booking ----------------
@@ -1052,7 +1066,7 @@ def test_cancelling_a_booking_offers_it_to_the_waitlist(client, sign_in_as, monk
 
 def test_calendar_panel_offers_the_waitlist_for_a_taken_slot(client, sign_in_as, week):
     sign_in_as(STUDENT)
-    page = client.get("/availability?view=week").text
+    page = client.get("/book?view=week").text
     panel = page.split('id="d-2"')[1].split("</template>")[0]     # someone else's booking
     assert "Join waitlist" in panel or _week_rows()[1]["end_time"] <= main.datetime.now().strftime("%H:%M")
 
@@ -1145,12 +1159,17 @@ def test_students_do_not_see_teaching_spaces_on_the_booking_form(client, sign_in
     monkeypatch.setattr(main, "list_resources", lambda **kw: [room, hall])
     monkeypatch.setattr(main, "booked_resource_ids", lambda *a, **kw: set())
     monkeypatch.setattr(main, "blocked_resources", lambda *a, **kw: {})
-    monkeypatch.setattr(main, "my_overlaps", lambda *a: [])
-    page = client.get("/bookings/new").text
-    assert "Study Room A" in page and "Lecture Theatre 3" not in page and 'name="attendees"' not in page
+    monkeypatch.setattr(main, "slots_on", lambda d: {})
+    monkeypatch.setattr(main, "list_bookings", lambda **kw: [])
+    search = f"/book?d={TOMORROW}&start=10:00&end=11:00"
+    page = client.get(search).text
+    assert "Study Room A" in page and "Lecture Theatre 3" not in page
     sign_in_as(STAFF)
-    page = client.get("/bookings/new").text
-    assert "Lecture Theatre 3" in page and 'name="attendees"' in page
+    assert "Lecture Theatre 3" in client.get(search).text
+    # Students cannot reach the confirm step for one either.
+    sign_in_as(STUDENT)
+    monkeypatch.setattr(main, "get_resource", lambda rid: hall)
+    assert "cannot be booked by you" in where(client.get("/bookings/new?resource_id=9"))
 
 
 def test_staff_still_cannot_cancel_someone_elses_lecture_booking(client, sign_in_as, monkeypatch):
@@ -1200,3 +1219,228 @@ def test_automatic_release_is_logged_as_the_system_and_offers_the_slot(monkeypat
     assert [c[0] for c in activity.calls] == [None, None]                   # done by the system
     assert "nobody checked in within 15 minutes" in activity.calls[0][2]
     assert main._freed.calls == [(3, TOMORROW)]                             # only the one still running
+
+
+# ---------------- room information panel ----------------
+def _room(**changes):
+    return {"resource_id": 3, "resource_name": "Oculus OC0.03", "resource_type": "Lecture Hall", "icon": "🏛️",
+            "building": "Oculus", "floor": "Ground floor", "room_code": "OC0.03", "capacity": 250,
+            "department": "Central Teaching Spaces", "notes": "Tiered lecture theatre", "is_active": True,
+            "features": "Projector, Lecture capture, Step-free access", **changes}
+
+
+@pytest.fixture
+def info(monkeypatch):
+    monkeypatch.setattr(main, "get_resource", lambda rid: _room())
+    monkeypatch.setattr(main, "slots_for", lambda rid, d: [
+        {"start_time": "09:00", "end_time": "10:00", "user_name": "Dr Someone", "blocked": False, "purpose": ""}])
+
+
+def test_room_info_shows_details_and_the_campus_map(client, sign_in_as, info):
+    sign_in_as(STAFF)
+    page = client.get("/resources/3/info").text
+    for text in ("Oculus OC0.03", "250 people", "Ground floor", "Lecture capture", "Step-free access",
+                 "View on campus map", "use.mazemap.com", "Book this room", "Dr Someone"):
+        assert text in page, text
+    assert 'target="_blank"' in page and "noopener" in page
+
+
+def test_room_info_keeps_who_booked_private_from_students(client, sign_in_as, info):
+    sign_in_as(STUDENT)
+    page = client.get("/resources/3/info").text
+    assert "Dr Someone" not in page and "Booked" in page
+    assert "Staff only" in page and "Book this room" not in page          # a lecture theatre
+
+
+def test_room_info_for_a_missing_room(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    monkeypatch.setattr(main, "get_resource", lambda rid: None)
+    assert client.get("/resources/999/info").status_code == 404
+
+
+# ---------------- the resource picker on the booking form ----------------
+def test_picker_has_search_filters_and_best_matches_first(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)                                  # Computer Science
+    def space(rid, name, cap, dept="Library and Learning Resources", building="Library", features=""):
+        return {"resource_id": rid, "resource_name": name, "resource_type": "Study Room", "capacity": cap,
+                "building": building, "room_code": f"R{rid}", "department": dept, "notes": "", "icon": "",
+                "is_active": True, "features": features}
+    monkeypatch.setattr(main, "list_resources", lambda **kw: [
+        space(1, "Big Room", 10), space(2, "Small Room", 2, features="Whiteboard"),
+        space(3, "Business Room", 1, dept="Business School", building="Business School")])
+    import ui
+    page = main.to_xml(ui.ResourcePicker(main.list_resources(),
+                                         approval={3}))                 # the Business School room needs approval
+    for part in ('class="rp-input rp-search"', 'class="rp-input rp-building"', 'class="rp-input rp-people"',
+                 'class="rp-freeonly"', 'data-view="list"', 'data-view="cards"', 'class="rp-more"'):
+        assert part in page, part
+    assert 'data-search="small room library r2 study room whiteboard' in page      # searchable text
+    # Own-department (no approval) first, then smallest: Small Room, Big Room, then Business Room.
+    assert page.index("Small Room") < page.index("Big Room") < page.index("Business Room")
+
+
+# ---------------- Book a room (one page: list, day, week) ----------------
+@pytest.fixture
+def campus(monkeypatch):
+    def space(rid, name, cap, building="Library", rtype="Study Room"):
+        return {"resource_id": rid, "resource_name": name, "resource_type": rtype, "capacity": cap,
+                "building": building, "room_code": f"R{rid}", "department": "Library and Learning Resources",
+                "notes": "", "icon": "", "is_active": True, "features": "Whiteboard", "floor": "Ground floor"}
+    rooms = [space(1, "Snug Room", 4), space(2, "Big Room", 12), space(3, "Busy Room", 4)]
+    monkeypatch.setattr(main, "list_resources", lambda **kw: rooms)
+    monkeypatch.setattr(main, "booked_resource_ids", lambda *a, **kw: {3})
+    monkeypatch.setattr(main, "blocked_resources", lambda *a, **kw: {})
+    monkeypatch.setattr(main, "slots_on", lambda d: {
+        1: [{"start_time": "15:00", "end_time": "16:00", "user_name": "X", "blocked": False, "purpose": ""}],
+        3: [{"start_time": "09:00", "end_time": "13:00", "user_name": "Y", "blocked": False, "purpose": ""}]})
+    monkeypatch.setattr(main, "list_bookings", lambda **kw: [
+        {"resource_id": 2, "status": "completed"}, {"resource_id": 2, "status": "confirmed"}])
+    return rooms
+
+
+def test_book_list_shows_free_until_and_hides_booked_rooms(client, sign_in_as, campus):
+    sign_in_as(STUDENT)
+    page = client.get(f"/book?d={TOMORROW}&start=10:00&end=12:00&people=3").text
+    assert "Free until 15:00" in page                                   # Snug Room's next booking
+    assert "Busy Room" not in page.split("Left out")[0]                 # booked: hidden by default
+    assert "Show booked rooms too" in page
+    results = page.split('class="bl-list"')[1]
+    assert results.index("Snug Room") < results.index("Big Room")       # smallest that fits first
+    assert "Book again:" in page and "/bookings/new?resource_id=2" in page     # rooms you book most
+
+
+def test_book_list_can_show_booked_rooms_with_the_waitlist(client, sign_in_as, campus):
+    sign_in_as(STUDENT)
+    page = client.get(f"/book?d={TOMORROW}&start=10:00&end=12:00&taken=1").text
+    assert "Busy Room" in page and "until 13:00" in page and "Join waitlist" in page
+
+
+def test_book_list_suggests_other_times_when_nothing_is_free(client, sign_in_as, campus, monkeypatch):
+    sign_in_as(STUDENT)
+    monkeypatch.setattr(main, "booked_resource_ids", lambda *a, **kw: {1, 2, 3})
+    page = client.get(f"/book?d={TOMORROW}&start=10:00&end=12:00").text
+    assert "Nothing free then" in page and "1 hr later" in page and "Same time tomorrow" in page
+
+
+def test_day_and_week_views_share_the_search(client, sign_in_as, campus, monkeypatch):
+    sign_in_as(STUDENT)
+    monkeypatch.setattr(main, "bookings_between", lambda a, b: [])
+    day = client.get(f"/book?view=day&d={TOMORROW}&q=snug").text
+    assert "Snug Room" in day and "Big Room" not in day
+    week = client.get(f"/book?view=week&d={TOMORROW}&q=big").text
+    assert 'aria-current="true">Week' in week and "1 room" in week
+
+
+@pytest.mark.parametrize("old,new", [
+    ("/find?d=2026-12-03&people=4", "/book?view=list&d=2026-12-03&people=4"),
+    ("/availability", "/book?view=day"),
+    ("/availability?view=week&rid=3", "/book?view=week&rid=3"),
+    ("/calendar?week=2026-12-07", "/book?view=week&week=2026-12-07"),
+])
+def test_old_pages_redirect_to_book_a_room(client, sign_in_as, old, new):
+    sign_in_as(STUDENT)
+    assert where(client.get(old)) == new
+
+
+def test_students_find_rooms_on_book_a_room_not_resources(client, sign_in_as):
+    sign_in_as(STUDENT)
+    assert where(client.get("/resources")) == "/book?view=list"
+
+
+# ---------------- the dashboard calendar (different for each role) ----------------
+def _cal_rows():
+    today = date.today().isoformat()
+    base = {"building": "Library", "room_code": "LIB-101", "resource_type": "Study Room", "booking_date": today,
+            "checked_in": None, "checked_out": None, "booked_end": None, "university_id": "U9", "attendees": None,
+            "user_department": "Computer Science", "start_time": "10:00", "end_time": "11:00", "purpose": ""}
+    return [
+        {**base, "booking_id": 1, "resource_id": 3, "resource_name": "Mine Room", "user_id": "student-1",
+         "user_name": "Alex Chen", "status": "confirmed", "resource_department": "Library and Learning Resources"},
+        {**base, "booking_id": 2, "resource_id": 4, "resource_name": "Library Room", "user_id": "other-9",
+         "user_name": "Lib User", "status": "confirmed", "resource_department": "Library and Learning Resources"},
+        {**base, "booking_id": 3, "resource_id": 5, "resource_name": "Engineering Room", "user_id": "other-8",
+         "user_name": "Eng User", "status": "pending", "resource_department": "Engineering", "building": "Engineering"},
+        {**base, "booking_id": 4, "resource_id": 6, "resource_name": "Blocked Room", "user_id": "admin-1",
+         "user_name": "Jordan Patel", "status": "blocked", "purpose": "Maintenance",
+         "resource_department": "Library and Learning Resources"},
+    ]
+
+
+@pytest.fixture
+def cal(monkeypatch):
+    monkeypatch.setattr(main, "bookings_between", lambda a, b: _cal_rows())
+    monkeypatch.setattr(main, "list_bookings", lambda **kw: [])
+    monkeypatch.setattr(main, "list_pending", lambda: [])
+    monkeypatch.setattr(main, "list_resources", lambda **kw: [{"building": "Library"}, {"building": "Engineering"}])
+
+
+def test_student_calendar_shows_only_their_own_and_their_waitlist(client, sign_in_as, cal, monkeypatch):
+    sign_in_as(STUDENT)
+    monkeypatch.setattr(main, "my_waitlist", lambda *a, **kw: [
+        {"booking_date": date.today().isoformat(), "start_time": "12:00", "resource_name": "Queued Room",
+         "status": "waiting", "position": 2}])
+    card = client.get("/calendar/mine?view=week").text
+    assert "Mine Room" in card and "Queued Room" in card and "waiting #2" in card
+    for other in ("Library Room", "Engineering Room", "Blocked Room", "Lib User"):
+        assert other not in card
+    assert "My calendar" in card and 'data-panel="/bookings/1/panel' in card
+
+
+def test_staff_can_add_their_departments_rooms(client, sign_in_as, cal):
+    sign_in_as(STAFF)                                     # Library staff
+    assert "Library Room" not in client.get("/calendar/mine?view=week").text
+    card = client.get("/calendar/mine?view=week&dept=1").text
+    assert "Library Room" in card and "Lib User" in card  # staff see who booked
+    assert "Engineering Room" not in card                 # another department's request
+
+
+def test_admin_calendar_shows_everything_with_layers(client, sign_in_as, cal):
+    sign_in_as(ADMIN)
+    card = client.get("/calendar/mine?view=week").text
+    assert "Campus calendar" in card
+    for name in ("Mine Room", "Library Room", "Engineering Room", "/bookings/4/panel"):
+        assert name in card, name
+    hidden = client.get("/calendar/mine?view=week&layers=bookings,requests").text
+    assert "/bookings/4/panel" not in hidden and "Engineering Room" in hidden
+    only_eng = client.get("/calendar/mine?view=week&building=Engineering").text
+    assert "Engineering Room" in only_eng and "Library Room" not in only_eng
+
+
+def test_admin_month_view_is_a_heatmap_with_requests_and_blocks(client, sign_in_as, cal):
+    sign_in_as(ADMIN)
+    card = client.get("/calendar/mine?view=month").text
+    assert "heat" in card and "Requests waiting" in card and 'title="Blocks"' in card
+    day = client.get(f"/calendar/mine?view=month&day={date.today().isoformat()}").text
+    assert "Block a room on this day" in day and "Library Room" in day
+
+
+def test_calendar_moves_by_week_and_month_in_place(client, sign_in_as, cal):
+    sign_in_as(STUDENT)
+    card = client.get("/calendar/mine?view=week").text
+    assert 'data-nav="prev"' in card and 'data-nav="next"' in card and "data-fragment=" in card
+    assert "/book?view=list&amp;d=" in card                 # "+" books a room on that day
+
+
+def test_next_booking_line(client, sign_in_as, cal, monkeypatch):
+    sign_in_as(STUDENT)
+    later = (main.datetime.now() + main.timedelta(hours=3)).replace(second=0)
+    if later.date() != date.today():
+        pytest.skip("Too close to midnight.")
+    monkeypatch.setattr(main, "list_bookings", lambda **kw: [
+        {"status": "confirmed", "booking_date": later.date().isoformat(), "start_time": later.strftime("%H:%M"),
+         "end_time": "23:59", "resource_name": "Study Room A", "checked_in": None}])
+    card = client.get("/calendar/mine?view=week").text
+    assert "Next: Study Room A" in card and "Check-in opens" in card
+
+
+def test_booking_side_panel_respects_privacy(client, sign_in_as, monkeypatch):
+    rows = {r["booking_id"]: r for r in _cal_rows()}
+    monkeypatch.setattr(main, "get_booking", lambda bid: rows.get(bid))
+    monkeypatch.setattr(main, "get_resource", lambda rid: {"capacity": 6, "features": "Whiteboard", "floor": "Ground floor"})
+    sign_in_as(STUDENT)
+    other = client.get("/bookings/2/panel").text
+    assert "Booked" in other and "Lib User" not in other and "View on campus map" in other
+    assert client.get("/bookings/3/panel").status_code == 404     # someone else's request
+    sign_in_as(ADMIN)
+    req = client.get("/bookings/3/panel").text
+    assert "Eng User" in req and "Approve" in req and "Decline" in req
