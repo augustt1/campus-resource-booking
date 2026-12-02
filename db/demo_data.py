@@ -327,7 +327,7 @@ class Demo:
             bid, _ = self.add(room, person, d, s, e, "declined", purpose, created=created, note="Not decided in time")
             self.note(created, person["id"], "request.created", what, bid, room["id"])
             self.note(datetime.combine(d, time()) + timedelta(minutes=s), None, "request.expired",
-                      f"{room['name']}, {d.strftime('%a %d %b %Y')} {hm(s)} for {person['name']} · Not decided in time", bid)
+                      f"{what} (for {person['name']}) · Not decided in time", bid)
         elif outcome == "waiting":
             bid, _ = self.add(room, person, d, s, e, "pending", purpose, created=created)
             self.note(created, person["id"], "request.created", what, bid, room["id"])

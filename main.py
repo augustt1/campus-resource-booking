@@ -45,7 +45,7 @@ from db import (
     MAX_WAITS, join_waitlist, get_wait, my_waitlist, count_waits, waiting_for, offer_overlaps, make_offer,
     set_wait_status, expire_offers, offers_for, waitlist_demand, all_waiting, waitlist_odds,
     set_booking_status, slots_for, slots_on, check_in, check_out, my_overlaps, count_pending, list_pending, approve_booking,
-    expire_requests, booking_records, count_all_pending, EXPIRED_NOTE,
+    expire_requests, booking_records, count_all_pending, EXPIRED_NOTE, bookings_by_ids,
 )
 from analytics import (kpis, bookings_by_type, weekly_trend, most_booked, by_building,
                        today_snapshot, hourly_demand, deep_dive, clean_period, PERIODS, DAY_FILTERS,
@@ -3154,10 +3154,7 @@ def _sweep_no_shows(force=False):
     try:
         # A request nobody decided before its slot began is closed, not left waiting forever.
         for row in expire_requests():
-            log_activity(None, "request.expired",
-                         f'{row["resource_name"]}, {_pretty_date(row["booking_date"])} {row["start_time"]} '
-                         f'for {row["user_name"]} · {EXPIRED_NOTE}',
-                         booking_id=row["booking_id"])
+            log_activity(None, "request.expired", f'{_what(row)} · {EXPIRED_NOTE}', booking_id=row["booking_id"])
     except Exception:
         logger.exception("Could not expire requests")
 
@@ -3350,8 +3347,8 @@ def post(wid: int, session, note: str = ""):
 # ---------------- Requests (admins) ----------------
 # Every booking that needs an admin's decision, with why: a second
 # resource at the same time, or a resource owned by another department.
-REQUEST_REASONS = {"": "All", "second": "Second resource", "department": "Another department's room",
-                   "clash": "Clashing", "old": "Waiting 2+ days"}
+REQUEST_REASONS = {"": "All", "clash": "Clashing", "old": "Waiting 2+ days", "second": "Already has a room",
+                   "department": "Another department's room"}
 
 
 def _request_reasons(b):
@@ -3456,61 +3453,81 @@ def get(session, reason: str = "", msg: str = "", kind: str = "info"):
                                        (reason == "old" and r["b"]["booking_id"] not in old))]
 
     def card(r):
+        """One request as a compact row: a date tile, what and who, why it needs
+        approval (as small tags), and the decision buttons on the right."""
         b = r["b"]
-        why = [Div(Div("Already booked at this time", cls="cell-sub"), Div(o["resource_name"], cls="cell-main"),
-                   Div(f'{o["start_time"]}–{o["end_time"]}' + (" · awaiting approval" if o["status"] == "pending" else ""),
-                       cls="cell-sub"), cls="held") for o in r["others"]]
-        if r["dept"]:
-            why.append(Div(Div("Room belongs to another department", cls="cell-main"),
-                           Div(f'{b["user_department"] or "No department"} → {b["resource_department"]}',
-                               cls="cell-sub"), cls="held"))
         rec = r["record"]
         record = (f'{rec["bookings"]} booking{"s" if rec["bookings"] != 1 else ""} · '
                   f'{rec["no_shows"]} no-show{"s" if rec["no_shows"] != 1 else ""} · {rec["cancelled"]} cancelled'
                   if rec else "First booking")
-        flags = []
+        day = date.fromisoformat(b["booking_date"])
+        tags = []
         if r["taken"]:
-            flags.append(Div(Strong("Room now taken. "), "Someone else has booked it since this was asked.",
-                             cls="alert error rq-flag"))
-        for c in r["clashes"]:
-            flags.append(Div(Strong("Clashes with another request: "),
-                             f'{c["user_name"]}, {c["start_time"]}–{c["end_time"]}. Approving one rules out the other.',
-                             cls="alert warn rq-flag"))
+            tags.append(Span("Room now taken", cls="rq-tag risk", title="Someone else has booked it since this was asked"))
+        for o in r["others"]:
+            tags.append(Span(f'Already has a room {o["start_time"]}–{o["end_time"]}', cls="rq-tag warn",
+                             title=f'{o["resource_name"]}' + (" (awaiting approval)" if o["status"] == "pending" else "")))
+        if r["dept"]:
+            tags.append(Span("Another department's room", cls="rq-tag",
+                             title=f'{b["user_department"] or "No department"} → {b["resource_department"]}'))
+        tags.append(Span(f'Asked {_ago(b.get("created_at"))}', cls="rq-tag quiet"))
+        if b["booking_date"] == date.today().isoformat():
+            tags.append(Span(_starts_in(b), cls="rq-tag warn"))
         if r["taken"]:
             actions = [_decision_form(b, back, "declined", "Decline: room taken", "btn-danger", note="Room now taken")]
         else:
-            actions = [_decision_form(b, back, "confirmed", "Approve", "btn-primary")]
+            actions = [_decision_form(b, back, "confirmed", "Approve", "btn-primary"), _decline_box(b, back)]
+        # Room info sits with the other actions, as a small link under them.
         actions.append(_info_button({"resource_id": b["resource_id"], "resource_name": b["resource_name"]},
-                                    label="Info"))
-        if not r["taken"]:
-            actions.append(_decline_box(b, back))
+                                    label="Room info", cls="rq-info"))
+        where = " ".join(x for x in (b.get("building"), b.get("room_code")) if x)
         return Div(
-            Div(Div(Span(b.get("icon") or "", cls="rp-icon", aria_hidden="true"),
-                    Div(Div(b["resource_name"], cls="bc-name"),
-                        Div(f'{b.get("building") or ""} {b.get("room_code") or ""}'.strip(), cls="bl-meta")), cls="rq-room"),
-                Div(Div(f'{_day_label(b["booking_date"])}, {b["start_time"]}–{b["end_time"]}', cls="rq-when"),
-                    Div(f'Asked {_ago(b.get("created_at"))}' + (f' · {_starts_in(b)}'
-                        if b["booking_date"] == date.today().isoformat() else ""), cls="bl-meta"), cls="rq-time"),
-                cls="rq-head"),
-            Div(Div(Div(b["user_name"], Span(f' · {b["university_id"]}', cls="muted"), cls="cell-main"),
-                    Div(" · ".join(x for x in ((b.get("user_role") or "").title(), b.get("user_department") or "No department") if x),
-                        cls="cell-sub"),
-                    Div(record, cls="cell-sub rq-record"), cls="rq-who"),
-                Blockquote(b["purpose"], cls="rq-purpose") if b["purpose"] else
-                P("No reason given.", cls="muted rq-purpose"),
-                Div(*why, cls="rq-why"), cls="rq-body"),
-            *flags,
-            Div(*actions, cls="row-actions rq-actions"),
-            cls="rq-card" + (" taken" if r["taken"] else ""), id=f'rq-{b["booking_id"]}')
+            Div(Div(day.strftime("%a").upper(), cls="rq-dow"), Div(str(day.day), cls="rq-num"),
+                Div(f'{b["start_time"]}–{b["end_time"]}', cls="rq-hours"), cls="rq-date",
+                title=_day_label(b["booking_date"])),
+            Div(Div(Span(b["resource_name"], cls="rq-room-name"), Span(f" · {where}", cls="muted") if where else None,
+                    cls="rq-line1"),
+                Div(Strong(b["user_name"]), f' · {b["university_id"]} · '
+                    + " · ".join(x for x in ((b.get("user_role") or "").title(), b.get("user_department") or "No department") if x),
+                    cls="rq-who"),
+                Div(record, cls="rq-record"),
+                Div(f'“{b["purpose"]}”' if b["purpose"] else "No reason given.",
+                    cls="rq-purpose" + ("" if b["purpose"] else " muted")),
+                Div(*tags, cls="rq-tags"), cls="rq-main"),
+            Div(*actions, cls="rq-act"),
+            cls="rq-row" + (" taken" if r["taken"] else ""), id=f'rq-{b["booking_id"]}')
+
+    def groups(rows):
+        """Keep the order (soonest first), but put requests that overlap each
+        other together in one box."""
+        ids = {r["b"]["booking_id"]: r for r in rows}
+        seen, out = set(), []
+        for r in rows:
+            bid = r["b"]["booking_id"]
+            if bid in seen:
+                continue
+            group, todo = [], [r]
+            while todo:
+                x = todo.pop(0)
+                if x["b"]["booking_id"] in seen:
+                    continue
+                seen.add(x["b"]["booking_id"])
+                group.append(x)
+                todo += [ids[c["booking_id"]] for c in x["clashes"] if c["booking_id"] in ids]
+            group.sort(key=lambda x: (x["b"]["booking_date"], x["b"]["start_time"]))
+            if len(group) > 1:
+                out.append(Div(Div(f'{len(group)} overlapping requests for {group[0]["b"]["resource_name"]}',
+                                   cls="rq-group-head"), *[card(x) for x in group], cls="rq-group"))
+            else:
+                out.append(card(group[0]))
+        return out
 
     clean = [r for r in review if not r["taken"] and not r["clashes"]]
     chips = Div(*[A(f'{label} ({counts[key]})', href="/requests" + (f"?reason={key}" if key else ""),
                     cls="chip", aria_current="true" if key == reason else None)
                   for key, label in REQUEST_REASONS.items()
-                  # The last two only appear when they apply (they come from the dashboard).
+                  # Clashing and Waiting 2+ days only appear when they apply.
                   if key not in ("clash", "old") or counts[key] or key == reason],
-                Span("One request can need approval for both reasons.", cls="muted", style="font-size:12px;margin-left:6px")
-                if counts["second"] and counts["department"] else None,
                 Span(cls="spacer"),
                 Form(Button(f"Approve all with no clash ({len(clean)})", cls="btn btn-primary btn-sm"),
                      method="post", action="/requests/approve-all",
@@ -3519,23 +3536,33 @@ def get(session, reason: str = "", msg: str = "", kind: str = "info"):
                 if len(clean) > 1 else None,
                 cls="chip-group rq-chips")
 
+    decided = [a for a in got["decided"]
+               if a["action"] in ("request.approved", "request.declined", "request.expired")][:10]
+    booked = {x["booking_id"]: x for x in bookings_by_ids([a["booking_id"] for a in decided if a.get("booking_id")])}
+
     def decided_row(a):
+        """Every row in one format, built from the booking itself: 'Room · Day date time–time (for Name)',
+        then the reason given for a decline or an expiry."""
         when = datetime.fromisoformat(a["at"][:19]) if a.get("at") else None
         verb = a["action"].split(".")[1]
+        bk = booked.get(a.get("booking_id"))
+        what = a["details"]
+        if bk:
+            what = _what(bk) + (f' · {bk["decision_note"]}' if verb != "approved" and bk.get("decision_note") else "")
         return Tr(Td(when.strftime("%a %d %b, %H:%M") if when else "—", style="white-space:nowrap"),
                   Td(Span(verb.title(), cls="badge " + ("confirmed" if verb == "approved" else "cancelled"))),
-                  Td(a["details"]), Td(a["actor"]))
-    recent = [decided_row(a) for a in got["decided"]
-              if a["action"] in ("request.approved", "request.declined", "request.expired")][:10]
+                  Td(what), Td("Automatic" if a["actor"] == "System" else a["actor"]))
+    recent = [decided_row(a) for a in decided]
     return Page(
         "Requests", *([Alert(msg, kind)] if msg else []), chips,
         Card(f"Waiting for a decision ({len(shown)})",
-             Div(*[card(r) for r in shown], cls="rq-list") if shown else
+             Div(*groups(shown), cls="rq-list") if shown else
              ui.Empty("Nothing is waiting", "New requests appear here. Undecided requests close when their slot starts."),
-             hint="Soonest slot first. A request does not hold the room until it is approved."),
+             hint="Soonest first"),
         Card("Recently decided", DataTable(["When", "Decision", "Booking", "By"], recent,
                                            empty_msg="No decisions recorded yet."), flush=True),
-        subtitle="Approve or decline bookings that need an admin: a second resource at once, or another department's.",
+        subtitle="Bookings that need an admin's OK: a second room at the same time, or a room that belongs to "
+                 "another department.",
         active="/requests", user=current_user(session),
     )
 

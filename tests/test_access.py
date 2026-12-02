@@ -976,7 +976,8 @@ def test_requests_page_explains_why_each_needs_approval(client, sign_in_as, monk
     monkeypatch.setattr(main, "has_clash", lambda *a, **kw: False)
     monkeypatch.setattr(main, "list_activity", lambda **kw: [])
     page = client.get("/requests").text
-    assert "Room belongs to another department" in page and "Computer Science → Media and Communication" in page
+    assert "Another department&#x27;s room" in page or "Another department's room" in page
+    assert "Computer Science → Media and Communication" in page            # on the tag's hover text
     assert "back=%2Frequests" in page                                 # decisions come back here
     assert "Camera Kit 1" not in client.get("/requests?reason=second").text
 
@@ -1714,7 +1715,7 @@ def test_request_cards_show_clashes_and_a_quick_decline(client, sign_in_as, monk
     monkeypatch.setattr(main, "has_clash", lambda *a, **kw: False)
     monkeypatch.setattr(main, "list_activity", lambda **kw: [])
     page = client.get("/requests").text
-    assert "Clashes with another request" in page and "Priya Shah, 11:00–13:00" in page
+    assert "2 overlapping requests for" in page and "Priya Shah" in page   # grouped in one box
     assert "Room needed for teaching" in page and "Approve all" not in page   # nothing clean to approve in bulk
 
 
@@ -2213,8 +2214,8 @@ def test_requests_page_filters_clashes_and_old(client, sign_in_as, monkeypatch):
     monkeypatch.setattr(main, "list_activity", lambda **kw: [])
     page = client.get("/requests?reason=clash").text
     assert "Clashing (2)" in page and "Waiting 2+ days (1)" in page
-    assert page.count('class="rq-card') == 2
-    assert client.get("/requests?reason=old").text.count('class="rq-card') == 1
+    assert page.count('class="rq-row') == 2
+    assert client.get("/requests?reason=old").text.count('class="rq-row') == 1
 
 
 def test_greeting_fits_the_time_of_day():
@@ -2480,3 +2481,19 @@ def test_using_the_page_keeps_you_signed_in(client, sign_in_as, dash, monkeypatc
 def test_sign_in_page_and_help_say_the_same_time(client):
     assert "signed out after 5 minutes of inactivity" in client.get("/signin").text
     assert "signed out after 5 minutes of inactivity" in client.get("/help").text
+
+
+
+def test_requests_page_new_wording(client, sign_in_as, monkeypatch):
+    sign_in_as(ADMIN)
+    monkeypatch.setattr(main, "list_pending", lambda: [])
+    monkeypatch.setattr(main, "list_activity", lambda **kw: [
+        {"at": "2026-11-30 10:00", "action": "request.expired", "details": "old style", "booking_id": 5, "actor": "System"}])
+    monkeypatch.setattr(main, "bookings_by_ids", lambda ids: [
+        {"booking_id": 5, "resource_name": "Robotics Lab 1", "booking_date": "2026-11-30", "start_time": "10:00",
+         "end_time": "11:00", "user_name": "Xin Dimitrov", "decision_note": "Not decided in time"}])
+    page = client.get("/requests").text
+    assert "Bookings that need an admin" in page and "Soonest first" in page
+    assert "One request can need approval for both reasons" not in page and "Second resource" not in page
+    assert "Robotics Lab 1 · Mon 30 Nov 10:00–11:00 (for Xin Dimitrov) · Not decided in time" in page
+    assert ">Automatic<" in page and ">System<" not in page

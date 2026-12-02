@@ -321,6 +321,14 @@ def get_booking(bid):
     return _run(_BOOKING_SELECT + " WHERE b.booking_id = %s", (bid,), fetch="one")
 
 
+def bookings_by_ids(ids):
+    """Several bookings at once (for lists built from the activity log)."""
+    ids = [i for i in ids if i]
+    if not ids:
+        return []
+    return _run(_BOOKING_SELECT + " WHERE b.booking_id = ANY(%s)", (list(ids),), fetch="all")
+
+
 def has_clash(resource_id, booking_date, start_time, end_time, exclude_id=None):
     """True if a confirmed booking or a block for this resource overlaps the slot."""
     q = """SELECT COUNT(*) AS n FROM bookings
@@ -843,7 +851,7 @@ def expire_requests(now=None):
              AND b.status_id = 5 AND (b.booking_date < %s OR (b.booking_date = %s AND b.start_time <= %s))
            RETURNING b.booking_id, b.resource_id, b.user_id::text AS user_id, r.resource_name,
                      b.booking_date::text AS booking_date, to_char(b.start_time, 'HH24:MI') AS start_time,
-                     p.first_name || ' ' || p.last_name AS user_name""",
+                     to_char(b.end_time, 'HH24:MI') AS end_time, p.first_name || ' ' || p.last_name AS user_name""",
         (EXPIRED_NOTE, now.date(), now.date(), now.strftime("%H:%M")), fetch="all")
 
 
