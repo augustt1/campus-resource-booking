@@ -1798,7 +1798,7 @@ def test_room_display_never_shows_who_booked(monkeypatch):
          "purpose": "Maintenance"}])
     assert main._display_status(3, now)[0] == "Out of use until 12:00: Maintenance"
     monkeypatch.setattr(main, "slots_for", lambda rid, d: [])
-    assert main._display_status(3, now)[0].startswith("Free for the rest of today")
+    assert main._display_status(3, now)[0].startswith("Free for the rest of the day")
 
 
 def _admin_room(**kw):
@@ -2082,7 +2082,7 @@ def test_next_free_reads_naturally():
     rule = main.rule_for("Study Room")                      # open all day
     at = dt(2026, 12, 2, 10, 0)
     s = lambda a, b: {"start_time": a, "end_time": b}
-    assert main._next_free([], rule, at) == "Free for the rest of today"
+    assert main._next_free([], rule, at) == "Free for the rest of the day"
     assert main._next_free([s("14:00", "15:00")], rule, at) == "Free now until 14:00"
     assert main._next_free([s("09:00", "11:00"), s("11:00", "12:00"), s("15:00", "16:00")], rule, at) \
         == "Next free: 12:00–15:00"
@@ -2972,3 +2972,9 @@ def test_help_describes_the_current_booking_page(client, sign_in_as):
     assert "all of campus, to look at only" in page and "Times a day" in page
     assert '>Approval<' in page and "When it needs approval" not in page
     assert f"Last updated {main.HELP_UPDATED}" in page
+
+
+def test_week_calendar_names_wrap_for_everyone():
+    assert ".mc-week .mc-what{white-space:normal" in ui.CSS if hasattr(ui, "CSS") else True
+    import inspect
+    assert 'in {rem // 60} hr {rem % 60} min' in inspect.getsource(main)

@@ -1171,7 +1171,7 @@ def _next_line(session):
         mins = int((start - now).total_seconds() // 60)
         days, rem = divmod(mins, 24 * 60)
         when = (f"in {days} day{'s' if days != 1 else ''}" if days else
-                f"in {rem // 60} h {rem % 60} min" if rem >= 60 else f"in {rem} min")
+                f"in {rem // 60} hr {rem % 60} min" if rem >= 60 else f"in {rem} min")
     opens = (start - timedelta(minutes=CHECK_IN_EARLY)).strftime("%H:%M")
     extra = ("" if b.get("checked_in") else
              f" Check-in opens {opens}." if start > now else " Check in now.")
@@ -1654,7 +1654,7 @@ def _next_free(slots, rule, now=None):
     if t >= close:
         return "Booked for the rest of today"
     if t == max(clock, opens) and clock >= opens:
-        return f"Free now until {nxt}" if nxt != "24:00" else "Free for the rest of today"
+        return f"Free now until {nxt}" if nxt != "24:00" else "Free for the rest of the day"
     return f"Next free: {t}–{nxt}"
 
 
@@ -2951,7 +2951,7 @@ def _display_status(rid, now=None):
     elif later:
         now_text = f'Free until {later[0]["start_time"]}: book it in Campus Booking'
     else:
-        now_text = "Free for the rest of today: book it in Campus Booking"
+        now_text = "Free for the rest of the day: book it in Campus Booking"
     next_text = ", ".join(f'{s["start_time"]}–{end(s)}' for s in later[:3]) or "Nothing else today"
     return now_text, next_text
 

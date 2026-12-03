@@ -706,8 +706,8 @@ box-shadow:inset 0 0 0 1px #8a8478;}
 .hero-chip.hot{background:#f6b800;color:#161616;}
 .mc-item.over{opacity:.5;}
 .mc-col.past{opacity:.55;}
-.mc-week.campus .mc-item{flex-wrap:wrap;row-gap:0;}
-.mc-week.campus .mc-what{white-space:normal;overflow:visible;flex-basis:100%;line-height:1.25;font-size:12px;
+.mc-week .mc-item{flex-wrap:wrap;row-gap:0;}
+.mc-week .mc-what{white-space:normal;overflow:visible;flex-basis:100%;line-height:1.25;font-size:12px;
 overflow-wrap:break-word;hyphens:auto;-webkit-hyphens:auto;}
 /* A narrower laptop window (seven columns of ~100px): a little more room per name so
    whole words fit ("Collaboration", "Consultation") instead of splitting. */
