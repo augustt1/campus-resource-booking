@@ -2978,3 +2978,23 @@ def test_week_calendar_names_wrap_for_everyone():
     assert ".mc-week .mc-what{white-space:normal" in ui.CSS if hasattr(ui, "CSS") else True
     import inspect
     assert 'in {rem // 60} hr {rem % 60} min' in inspect.getsource(main)
+
+
+def test_empty_waitlist_points_to_book_a_room_without_a_placeholder_heading(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    monkeypatch.setattr(main, "my_waitlist", lambda *a, **kw: [])
+    monkeypatch.setattr(main, "waitlist_odds", lambda ids: {})
+    page = client.get("/waitlist").text
+    assert "Nothing here yet" not in page and "turn on Show booked too" in page
+    assert 'href="/book?taken=1"' in page
+
+
+def test_waitlist_odds_say_person_for_one(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    monkeypatch.setattr(main, "my_waitlist", lambda *a, **kw: [] if kw.get("active") is False else [
+        {"wait_id": 1, "resource_id": 3, "resource_name": "Pod", "building": "Library", "room_code": "L1",
+         "booking_date": TOMORROW, "start_time": "10:00", "end_time": "11:00", "status": "waiting",
+         "position": 2, "minutes_left": 0, "seconds_left": 0}])
+    monkeypatch.setattr(main, "waitlist_odds", lambda ids: {3: (1, 1)})
+    page = client.get("/waitlist").text
+    assert "freed for 1 of 1 person who waited" in page and "1 of 1 people" not in page

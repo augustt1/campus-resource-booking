@@ -3460,7 +3460,8 @@ def get(session, msg: str = "", kind: str = "ok"):
         ahead = max(w["position"] - 1, 0)
         line = "First in the queue" if not ahead else f'{ahead} {"person" if ahead == 1 else "people"} ahead of you'
         if places:
-            line += f" · freed for {got} of {places} people who waited this month"
+            line += (f" · freed for {got} of {places} "
+                     f'{"person" if places == 1 else "people"} who waited this month')
         return line
 
     rows = []
@@ -3488,9 +3489,10 @@ def get(session, msg: str = "", kind: str = "ok"):
                   Td(outcome(w)))
                for w in past]
     blocks.append(Card("Waiting for", DataTable(["Room", "Slot", "Where you are", ""], rows,
-                                                empty_msg="You are not waiting for anything. When a room you want is "
-                                                          "taken, choose Join waitlist on Book a room (tick Show "
-                                                          "booked rooms too)."),
+                                                empty_msg=Span("You are not waiting for anything. When a room "
+                                                               "you want is taken, choose Join waitlist on ",
+                                                               A("Book a room", href="/book?taken=1"),
+                                                               " (turn on Show booked too).")),
                        hint=f"Up to {MAX_WAITS} at once · offers show at the top of every page", flush=True))
     if history:
         blocks.append(Card("Earlier", DataTable(["Room", "Slot", "Outcome"], history), flush=True))

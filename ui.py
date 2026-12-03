@@ -1116,6 +1116,8 @@ tr.now-row td{background:#fff6d6;}
 tr.month-row td{background:transparent!important;font-size:12px;font-weight:800;text-transform:uppercase;
 letter-spacing:.06em;color:var(--muted);padding-top:18px;padding-bottom:6px;}
 .help-rules td:nth-child(2),.help-rules td:nth-child(5){white-space:nowrap;}
+.empty a{font-weight:700;color:var(--dark);}
+.empty a:hover{text-decoration:underline;text-underline-offset:3px;}
 .bk-filters{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) auto;gap:12px;align-items:end;}
 .bk-filters .field{margin:0;}
 @media(max-width:800px){.bk-filters{grid-template-columns:1fr;}}
@@ -2057,7 +2059,7 @@ def Alert(message, kind="info"):
 
 
 def Empty(title, message="", icon="🗂️"):
-    return Div(Span(icon, cls="icon"), H4(title), P(message, cls="muted"), cls="empty")
+    return Div(Span(icon, cls="icon"), H4(title) if title else None, P(message, cls="muted"), cls="empty")
 
 
 def Card(title, *content, hint=None, flush=False, id=None):
@@ -2099,7 +2101,7 @@ def Cell(main, sub=""):
 
 def DataTable(headers, rows, empty_msg="No data to show yet."):
     if not rows:
-        return Empty("Nothing here yet", empty_msg)
+        return Empty(None, empty_msg)      # the message says it all: no placeholder heading
     return Div(Table(Thead(Tr(*[Th(h) for h in headers])), Tbody(*rows)), cls="table-wrap")
 
 
