@@ -365,8 +365,7 @@ def get(session, msg: str = "", kind: str = "info"):
         ("University ID", profile["university_id"]),
         ("Role", profile["role"].title()),
         ("Department", profile["department"]),
-        ("Course", profile["course"] if profile["role"] == "student" else "Not applicable"),
-    ])
+    ] + ([("Course", profile["course"])] if profile["role"] == "student" else []))
     glance = None
     if user["role"] != "admin":
         got = _together(mine=lambda: list_bookings(user_id=user["user_id"], limit=500),
@@ -378,9 +377,10 @@ def get(session, msg: str = "", kind: str = "info"):
             Stat("This term", len(kept), unit="bookings", note=f'since {_pretty_date(term, "%d %b")}',
                  href="/bookings"),
             Stat("No-shows", sum(1 for b in this_term if b["status"] == "no_show"),
-                 note="booked but never checked in", href="/bookings"),
+                 note="booked but never checked in", href="/bookings?status=no_show"),
             Stat("Requests waiting", sum(1 for b in got["mine"] if b["status"] == "pending"
-                                         and not _has_ended(b)), note="for an admin to decide", href="/bookings"),
+                                         and not _has_ended(b)), note="for an admin to decide",
+                 href="/bookings?status=pending"),
             Stat("Waitlist places", len(got["waits"]), note="slots you are queuing for", href="/waitlist"),
         ))
     return Page(
@@ -389,14 +389,15 @@ def get(session, msg: str = "", kind: str = "info"):
         glance,
         Card("Your details", details, hint="Managed by the university"),
         Div(Card("Security",
-                 P("Change the password you use to sign in.", cls="muted", style="margin-bottom:14px"),
+                 P(f"Change the password you use to sign in. You're signed out after {IDLE_MINUTES} minutes "
+                   "of inactivity.", cls="muted", style="margin-bottom:14px"),
                  A("Change password", href="/account/password", cls="btn btn-ghost")),
             Card("Your data",
                  P("Download everything Campus Booking stores about you: your details, every booking and "
                    "request, and your waitlist places, as a spreadsheet (CSV).", cls="muted",
                    style="margin-bottom:14px"),
                  A("Download my data", href="/account/export", cls="btn btn-ghost"),
-                 A("What we store and who can see it", href="/help", cls="back-link",
+                 A("What we store and who can see it", href="/help#privacy", cls="back-link",
                    style="margin-left:12px")),
             cls="two-col"),
         subtitle="Your profile, your data and your sign-in.",
@@ -1998,7 +1999,7 @@ def get(session, msg: str = "", kind: str = "info", who: str = "", q: str = "", 
     q, day = q.strip()[:60], (d if parse_date(d) else "")
     limit = parse_int(limit, default=HISTORY_PAGE, max_val=300)
     soon = parse_int(soon, default=UPCOMING_PAGE, max_val=2000)
-    filters = dict(search=q if everyone else "", status=status if everyone else "", on_date=day if everyone else None,
+    filters = dict(search=q if everyone else "", status=status, on_date=day if everyone else None,
                    skip_blocked=True)
     got = _together(upcoming=lambda: list_bookings(upcoming=True, user_id=only_user, **filters),
                     history=lambda: list_bookings(upcoming=False, user_id=only_user, limit=limit + 1, **filters))
@@ -2091,6 +2092,12 @@ def get(session, msg: str = "", kind: str = "info", who: str = "", q: str = "", 
                     aria_current="true" if status == k else None) for k, label in BOOKING_STATUSES],
                 cls="log-views", role="group", aria_label="Status"),
             method="get", action="/bookings"), cls="card book-card"))
+    if status and not everyone:
+        # From an Account tile: say what is shown, and how to see everything again.
+        only = {"no_show": "your no-shows", "pending": "your requests"}.get(
+            status, f"{dict(BOOKING_STATUSES)[status].lower()} bookings")
+        blocks.append(Div(Span(f"Showing only {only}. "),
+                          A("Show all my bookings", href=here), cls="alert info"))
     waiting = [b for b in upcoming if b["status"] == "pending"]
     upcoming = [b for b in upcoming if b["status"] != "pending"]
     if admin and waiting:
@@ -2101,7 +2108,8 @@ def get(session, msg: str = "", kind: str = "info", who: str = "", q: str = "", 
         blocks.append(Card("Waiting for approval",
                            DataTable(base_up, with_days(waiting)),
                            hint="Requests do not hold the room until an admin approves them", flush=True))
-    blocks.append(Card("Upcoming", DataTable(base_up, with_days(upcoming),
+    past_only = status in ("no_show", "completed")          # these are always in the past
+    blocks.append(None if past_only else Card("Upcoming", DataTable(base_up, with_days(upcoming),
                                              empty_msg="Nothing coming up." if everyone else
                                              "Nothing coming up. Book a room to get started."),
                        A(f"Show {min(UPCOMING_PAGE, len(upcoming) - soon)} more", cls="rp-more",

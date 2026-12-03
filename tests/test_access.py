@@ -2922,3 +2922,23 @@ def test_students_get_no_campus_option(client, sign_in_as, cal):
     sign_in_as(STUDENT)
     card = client.get("/calendar/mine?view=week&dept=all").text
     assert "All of campus" not in card and "Library Room" not in card
+
+
+# ---------------- Account: course only for students, tiles open filtered lists ----------------
+def test_account_hides_course_for_staff_and_links_to_privacy(client, sign_in_as, monkeypatch):
+    sign_in_as(STAFF)
+    monkeypatch.setattr(main, "list_bookings", lambda **kw: [])
+    monkeypatch.setattr(main, "my_waitlist", lambda *a, **kw: [])
+    page = client.get("/account").text
+    assert "Not applicable" not in page and ">Course<" not in page
+    assert 'href="/help#privacy"' in page and f"signed out after {main.IDLE_MINUTES} minutes" in page
+    assert 'href="/bookings?status=no_show"' in page and 'href="/bookings?status=pending"' in page
+
+
+def test_my_bookings_can_show_only_no_shows(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    asked = []
+    monkeypatch.setattr(main, "list_bookings", lambda **kw: asked.append(kw) or [])
+    page = client.get("/bookings?status=no_show").text
+    assert asked[0]["status"] == "no_show" and "Showing only your no-shows." in page and "Show all my bookings" in page
+    assert ">Upcoming<" not in page                                       # a no-show is always in the past
