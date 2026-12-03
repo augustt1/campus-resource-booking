@@ -1901,8 +1901,9 @@ def post(rid: int, session):
 
 # ---------------- Bookings ----------------
 HISTORY_PAGE = 15
-BOOKING_STATUSES = [("confirmed", "Confirmed"), ("pending", "Awaiting approval"), ("completed", "Completed"),
-                    ("no_show", "No show"), ("cancelled", "Cancelled"), ("declined", "Declined")]
+BOOKING_STATUSES = [("confirmed", "Confirmed"), ("pending", "Requests"), ("completed", "Completed"),
+                    ("no_show", "No-show"), ("cancelled", "Cancelled"), ("declined", "Declined")]
+UPCOMING_PAGE = 25
 
 
 def _has_ended(b, now=None):
@@ -1944,8 +1945,10 @@ def _booking_cell(b, now_badge=False):
 def _main_action(b, user, admin):
     """The one action worth a button on the row; the side panel has the rest."""
     mine = b["user_id"] == user["user_id"]
+    when = f'{b["resource_name"]}, {_day_label(b["booking_date"]).lower() if _day_label(b["booking_date"]) in ("Today", "Tomorrow") else _day_label(b["booking_date"])} {b["start_time"]}–{b["end_time"]}.'
     if b["status"] == "pending":
-        return _post_button(b, "cancelled", "Withdraw", "btn-danger") if mine else None
+        return _post_button(b, "cancelled", "Withdraw", "btn-ghost",
+                            _ask("Withdraw your request?", when, "Withdraw request", no="Keep request")) if mine else None
     if b["status"] != "confirmed":
         return None
     if mine:
@@ -1953,13 +1956,16 @@ def _main_action(b, user, admin):
         if attend:
             return attend[0]
     if (mine or admin) and not b.get("checked_in"):
-        return _post_button(b, "cancelled", "Cancel", "btn-danger")
+        who = "your" if mine else f'{b["user_name"]}\'s'
+        return _post_button(b, "cancelled", "Cancel", "btn-ghost",
+                            _ask(f"Cancel {who} booking?", when + ("" if mine else " They'll see it was cancelled."),
+                                 "Cancel booking", no="Keep booking"))
     return None
 
 
-def _post_button(b, to, label, style):
+def _post_button(b, to, label, style, ask=None):
     return Form(Button(label, cls=f"btn {style} btn-sm"), method="post",
-                action=f'/bookings/{b["booking_id"]}/status?to={to}', style="display:inline")
+                action=f'/bookings/{b["booking_id"]}/status?to={to}', style="display:inline", **(ask or {}))
 
 
 def _book_again_link(b):
@@ -1968,7 +1974,7 @@ def _book_again_link(b):
 
 @rt("/bookings")
 def get(session, msg: str = "", kind: str = "info", who: str = "", q: str = "", status: str = "",
-        d: str = "", limit: str = ""):
+        d: str = "", limit: str = "", soon: str = ""):
     _sweep_no_shows()
     user = current_user(session)
     staff, admin = is_staff(session), is_admin(session)
@@ -1979,6 +1985,7 @@ def get(session, msg: str = "", kind: str = "info", who: str = "", q: str = "", 
     status = status if status in dict(BOOKING_STATUSES) else ""
     q, day = q.strip()[:60], (d if parse_date(d) else "")
     limit = parse_int(limit, default=HISTORY_PAGE, max_val=300)
+    soon = parse_int(soon, default=UPCOMING_PAGE, max_val=2000)
     filters = dict(search=q if everyone else "", status=status if everyone else "", on_date=day if everyone else None,
                    skip_blocked=True)
     got = _together(upcoming=lambda: list_bookings(upcoming=True, user_id=only_user, **filters),
@@ -1995,12 +2002,13 @@ def get(session, msg: str = "", kind: str = "info", who: str = "", q: str = "", 
         mine = b["user_id"] == user["user_id"]
         now = upcoming_row and _is_now(b)
         cells = [_booking_cell(b, now_badge=now),
-                 Td(_day_label(b["booking_date"]) if upcoming_row else _pretty_date(b["booking_date"], "%a %d %b")),
+                 None if upcoming_row else Td(_pretty_date(b["booking_date"], "%a %d %b")),
                  Td(f'{b["start_time"]}–{b["end_time"]}')]
         if everyone:
             cells.append(Cell(b["user_name"], b["university_id"]))
         attended = _attendance(b) or (f'Reason: {b["decision_note"]}' if b.get("decision_note")
                                       and b["status"] in ("declined", "cancelled") else None)
+        cells = [c for c in cells if c is not None]
         cells.append(Td(_status_badge(b), Div(attended, cls="cell-sub", style="margin-top:4px") if attended else None))
         if upcoming_row:
             action = _main_action(b, user, admin)
@@ -2024,7 +2032,32 @@ def get(session, msg: str = "", kind: str = "info", who: str = "", q: str = "", 
             out.append(row(b, False))
         return out
 
+    def with_days(bookings):
+        """Upcoming rows under a heading for each day, saying how many that day has."""
+        per_day = {}
+        for b in bookings:
+            per_day[b["booking_date"]] = per_day.get(b["booking_date"], 0) + 1
+        out, last = [], None
+        width = 4 + (1 if everyone else 0)
+        for b in bookings[:soon]:
+            if b["booking_date"] != last:
+                n = per_day[b["booking_date"]]
+                label = _day_label(b["booking_date"]) if _day_label(b["booking_date"]) in ("Today", "Tomorrow") \
+                    else _pretty_date(b["booking_date"], "%A %d %B")
+                out.append(Tr(Td(f'{label} · {n} booking{"s" if n != 1 else ""}', colspan=str(width)),
+                              cls="month-row"))
+                last = b["booking_date"]
+            out.append(row(b, True))
+        return out
+
+    def page_url(**more):
+        v = {"q": q, "d": day, "status": status, "soon": soon if soon != UPCOMING_PAGE else "",
+             "limit": limit if limit != HISTORY_PAGE else "", **more}
+        parts = [f"{k}={quote_plus(str(x))}" for k, x in v.items() if x not in ("", None)]
+        return here + ("&" if "?" in here else "?") + "&".join(parts) if parts else here
+
     base = ["Booking", "Date", "Time"] + (["Booked by"] if everyone else []) + ["Status", ""]
+    base_up = ["Booking", "Time"] + (["Booked by"] if everyone else []) + ["Status", ""]
     blocks = [Alert(msg, kind)] if msg else []
     if staff and not admin:
         blocks.append(Div(A("Mine", href="/bookings", aria_current="true" if not everyone else None),
@@ -2035,11 +2068,16 @@ def get(session, msg: str = "", kind: str = "info", who: str = "", q: str = "", 
             Hidden(name="who", value="everyone") if not admin else None,
             Div(Field("q", value=q, type="search", label="Search", placeholder="Person, ID, room or code"),
                 Field("d", value=day, type="date", label="Date"),
-                SelectField("status", BOOKING_STATUSES, value=status, blank="Any status", label="Status"),
+                Hidden(name="status", value=status) if status else None,
                 Div(Button("Filter", cls="btn btn-primary"),
                     A("Clear", href=here, cls="btn btn-ghost") if (q or day or status) else None,
                     cls="book-actions", style="margin:0"),
                 cls="bk-filters"),
+            Div(A("All", href=page_url(status="", soon="", limit=""), cls="chip",
+                  aria_current="true" if not status else None),
+                *[A(label, href=page_url(status=k, soon="", limit=""), cls="chip",
+                    aria_current="true" if status == k else None) for k, label in BOOKING_STATUSES],
+                cls="log-views", role="group", aria_label="Status"),
             method="get", action="/bookings"), cls="card book-card"))
     waiting = [b for b in upcoming if b["status"] == "pending"]
     upcoming = [b for b in upcoming if b["status"] != "pending"]
@@ -2049,11 +2087,14 @@ def get(session, msg: str = "", kind: str = "info", who: str = "", q: str = "", 
                           cls="alert warn", style="display:flex;justify-content:space-between;align-items:center;gap:12px"))
     elif waiting:
         blocks.append(Card("Waiting for approval",
-                           DataTable(base, [row(b, True) for b in waiting]),
+                           DataTable(base_up, with_days(waiting)),
                            hint="Requests do not hold the room until an admin approves them", flush=True))
-    blocks.append(Card("Upcoming", DataTable(base, [row(b, True) for b in upcoming],
+    blocks.append(Card("Upcoming", DataTable(base_up, with_days(upcoming),
                                              empty_msg="Nothing coming up." if everyone else
                                              "Nothing coming up. Book a room to get started."),
+                       A(f"Show {min(UPCOMING_PAGE, len(upcoming) - soon)} more", cls="rp-more",
+                         style="display:block;width:auto;text-align:center;text-decoration:none;margin:12px 16px",
+                         href=page_url(soon=soon + UPCOMING_PAGE)) if len(upcoming) > soon else None,
                        hint="Click a booking for details and every action", flush=True))
     blocks.append(Card("History",
                        DataTable(base, with_months(history), empty_msg="No past bookings yet."),

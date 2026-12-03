@@ -2823,3 +2823,48 @@ def test_find_a_room_groups_free_rooms_by_building(client, sign_in_as, campus):
     sign_in_as(STUDENT)
     page = client.get(f"/book?d={TOMORROW}&start=10:00&end=12:00").text
     assert "free of" in page and 'class="rc-bname"' in page
+
+
+# ---------------- Bookings list: chips, day headings, asking before cancelling ----------------
+def _listed(i, day, owner="student-1", status="confirmed"):
+    return {**booking(owner, status), "booking_id": i, "booking_date": day, "building": "Library",
+            "room_code": "L1", "purpose": "", "university_id": "U1", "checked_in": None, "decision_note": None}
+
+
+@pytest.fixture
+def bookings_page(sign_in_as, monkeypatch):
+    sign_in_as(ADMIN)
+    later = (date.today() + timedelta(days=2)).isoformat()
+    upcoming = [_listed(i, TOMORROW) for i in range(1, 4)] + [_listed(i, later) for i in range(4, 34)]
+    asked = []
+
+    def fake(upcoming=None, **kw):
+        asked.append(kw)
+        return list(upcoming_rows) if upcoming else []
+    upcoming_rows = upcoming
+    monkeypatch.setattr(main, "list_bookings", fake)
+    return asked
+
+
+def test_bookings_upcoming_has_day_headings_and_pages(client, bookings_page):
+    page = client.get("/bookings").text
+    assert "Tomorrow · 3 bookings" in page and "30 bookings" in page
+    assert "Show 8 more" in page and "soon=50" in page
+
+
+def test_bookings_status_is_chips(client, bookings_page):
+    page = client.get("/bookings?status=pending").text
+    assert 'class="log-views"' in page and ">Requests<" in page and ">No-show<" in page
+    assert bookings_page[0]["status"] == "pending"
+
+
+def test_cancelling_someone_elses_booking_asks_first(client, bookings_page):
+    page = client.get("/bookings").text
+    assert "Cancel Alex Chen&#x27;s booking?" in page or "Cancel Alex Chen's booking?" in page
+    assert "They&#x27;ll see it was cancelled." in page or "They'll see it was cancelled." in page
+    assert "btn btn-danger btn-sm" not in page.split("<main")[1]
+
+
+def test_bookings_history_leaves_out_admin_blocks():
+    import inspect, db
+    assert "<> 'admin'" in inspect.getsource(db.list_bookings)

@@ -287,7 +287,9 @@ def list_bookings(upcoming=None, user_id=None, limit=None, search="", status="",
         q += " AND b.booking_date = %s"
         p.append(on_date)
     if skip_blocked:
-        q += " AND s.code <> 'blocked'"
+        # Admins never book rooms, so anything in an admin's name is a block,
+        # including a block that was removed (it is kept as cancelled).
+        q += " AND s.code <> 'blocked' AND COALESCE(p.role, '') <> 'admin'"
     order = "ASC" if upcoming else "DESC"
     q += f" ORDER BY b.booking_date {order}, b.start_time {order}"
     if limit is not None:
