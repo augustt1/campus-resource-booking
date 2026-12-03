@@ -3295,6 +3295,16 @@ def _got_slot(n):
     return "No one got a slot" if not n else f'{n} got a slot'
 
 
+def _capped_bars(rows, show=8):
+    """A bar chart that shows the top few, with a button for the rest, so a
+    long list does not leave its neighbour card half empty."""
+    if len(rows) <= show + 1:
+        return [HBarChart(rows)]
+    return [Div(HBarChart(rows), cls="bars-capped"),
+            Button(f"Show all {len(rows)}", type="button", cls="rp-more bars-more",
+                   onclick="this.previousElementSibling.classList.remove('bars-capped');this.remove()")]
+
+
 WAIT_OUTCOMES = {"claimed": ("You got it", "confirmed"), "expired": ("Expired: it never freed up", "completed"),
                  "left": ("You left the queue", "completed")}
 
@@ -5280,7 +5290,7 @@ REPORT_PERIODS = {7: "7 days", 30: "30 days", 90: "90 days", 0: "All time"}
 
 
 def _report_days(days):
-    d = parse_int(days, default=30)
+    d = parse_int(days, default=30, min_val=0)
     return d if d in REPORT_PERIODS else 30
 
 
@@ -5342,12 +5352,24 @@ def get(session, days: str = "", which: str = ""):
     return Page(
         "Reports",
         _period_picker(days),
+        Card("Browse by week or month",
+             Div(_jump_form(today, "week"),
+                 Div(*[A(label, href=href, cls="chip") for label, href in (
+                     ("Last week", f"/reports/week/{(today - timedelta(days=7)).isoformat()}"),
+                     ("This week", f"/reports/week/{today.isoformat()}"),
+                     ("Next week", f"/reports/week/{(today + timedelta(days=7)).isoformat()}"),
+                     ("Last month", f"/reports/month/{(today.replace(day=1) - timedelta(days=1)).strftime('%Y-%m')}"),
+                     ("This month", f"/reports/month/{today.strftime('%Y-%m')}"),
+                     ("Next month", f"/reports/month/{(today.replace(day=1) + timedelta(days=32)).strftime('%Y-%m')}"))],
+                     cls="browse-quick"),
+                 cls="browse-row"),
+             hint="Open any week or month, past or future"),
         Card("What the data says", Insights(insights(got["types"], got["usage"], got["hours"], k, util, days)),
              hint="Most important first"),
         Card("Service-level KPIs",
              StatsRow(
                  Stat("Total bookings", k["total_bookings"], note=n_note or span, note_tone=n_tone),
-                 Stat("Hours booked", f'{k["booked_hours"]:g}',
+                 Stat("Hours booked", f'{k["booked_hours"]:,g}',
                       note=h_note or f'{k["average_hours"]:g} hours per booking on average', note_tone=h_tone),
                  Stat("Cancellation rate", k["cancellation_rate"], unit="%",
                       note=c_note or f'{k["cancelled_bookings"]} cancelled', note_tone=c_tone,
@@ -5362,7 +5384,7 @@ def get(session, days: str = "", which: str = ""):
                  Stat("Check-in rate", k["check_in_rate"], unit="%",
                       note=f'{k["checked_in"]} of {k["started"]} bookings that have started',
                       tone="warn" if k["started"] and k["check_in_rate"] < 50 else ""),
-                 Stat("Time handed back", f'{k["hours_handed_back"]:g}', unit="hours",
+                 Stat("Time handed back", f'{k["hours_handed_back"]:,g}', unit="hours",
                       note=f'{k["left_early"]} early check-out{"s" if k["left_early"] != 1 else ""}'),
                  Stat("Typical early finish", _length(round(k["hours_handed_back"] * 60 / k["left_early"]))
                       if k["left_early"] else "—", note="handed back per early check-out"),
@@ -5376,17 +5398,17 @@ def get(session, days: str = "", which: str = ""):
                             f'/reports/building?name={quote_plus(u["label"])}') for u in util["by_building"][:10]],
                           unit="%")),
             cls="two-col flat"), hint=f"{period}: booked hours as a share of opening hours", id="utilisation"),
-        Div(Card("Bookings per week", _week_chart(8, 4, got["weeks"]), hint="Last 8 weeks and next 4 (fixed)"),
+        Div(Card("Bookings per week", _week_chart(8, 4, got["weeks"]), hint="Last 8 weeks and next 4"),
             _busiest_card(days, which, page="/reports", data=got["hours"]),
             cls="two-col"),
         Div(Card("Bookings by resource type",
                  HBarChart([(r["label"], r["value"], "", f'/reports/type?name={quote_plus(r["label"])}')
                             for r in got["types"]]), hint=period),
-            Card("Bookings by building", HBarChart(buildings), hint=period),
+            Card("Bookings by building", *_capped_bars(buildings), hint=period),
             cls="two-col"),
         Div(Card("Turned away",
                  StatsRow(Stat("Joined a waitlist", away["joined"], note=f'{away["people"]} people'),
-                          Stat("Got the room", away["claimed"], note=f'{away["claim_rate"]:g}% of them')),
+                          Stat("Got a slot", away["claimed"], note=f'{away["claim_rate"]:g}% of them')),
                  HBarChart([(w["label"], w["value"], _got_slot(w["claimed"])) for w in away["top"]]) if away["top"]
                  else P("Nobody was turned away in this period.", cls="muted"),
                  hint=f"{period}: unmet demand", id="turned-away"),
@@ -5396,10 +5418,10 @@ def get(session, days: str = "", which: str = ""):
                  hint=period),
             cls="two-col"),
         Div(Card("Requests",
-                 StatsRow(Stat("Asked", req["asked"], note="needed an admin's approval"),
+                 StatsRow(Stat("Asked", req["asked"], note="needed approval"),
                           Stat("Approved", f'{req["approval_rate"]:g}', unit="%",
                                note=f'{req["approved"]} approved, {req["declined"]} declined'),
-                          Stat("Time to decide", f'{req["hours_to_decide"]:g}' if req["hours_to_decide"] is not None
+                          Stat("Decided in", f'{req["hours_to_decide"]:g}' if req["hours_to_decide"] is not None
                                else "—", unit="hours" if req["hours_to_decide"] is not None else "",
                                note=f'{req["expired"]} expired undecided',
                                tone="warn" if req["expired"] else "")),
@@ -5410,18 +5432,6 @@ def get(session, days: str = "", which: str = ""):
                  else P("No rooms were blocked in this period.", cls="muted"),
                  hint=f"{period}: hours blocked, by reason"),
             cls="two-col"),
-        Card("Browse by date",
-             Div(Div(_jump_form(today, "week"),
-                     style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end"),
-                 Div(A("Last week", href=f"/reports/week/{(today - timedelta(days=7)).isoformat()}", cls="btn btn-ghost btn-sm"),
-                     A("This week", href=f"/reports/week/{today.isoformat()}", cls="btn btn-ghost btn-sm"),
-                     A("Next week", href=f"/reports/week/{(today + timedelta(days=7)).isoformat()}", cls="btn btn-ghost btn-sm"),
-                     A("Last month", href=f"/reports/month/{(today.replace(day=1) - timedelta(days=1)).strftime('%Y-%m')}", cls="btn btn-ghost btn-sm"),
-                     A("This month", href=f"/reports/month/{today.strftime('%Y-%m')}", cls="btn btn-ghost btn-sm"),
-                     A("Next month", href=f"/reports/month/{(today.replace(day=1) + timedelta(days=32)).strftime('%Y-%m')}", cls="btn btn-ghost btn-sm"),
-                     cls="row-actions", style="margin-top:14px;gap:8px"),
-                 ),
-             hint="Open any week or month, past or future"),
         subtitle=f"How the campus's rooms are used: {period.lower()}, {span}.",
         active="/reports", user=current_user(session),
     )
@@ -5498,9 +5508,9 @@ def _breakdown_page(session, d, limit="", export=None, more=None):
         StatsRow(
             Stat("Bookings", d["kept"], note=f'that went ahead, plus {d["cancelled"]} cancelled' if d["cancelled"]
                  else "none cancelled"),
-            Stat("Hours booked", f'{d["hours"]:g}', note=f'{d["average_hours"]:g} hours per booking on average'),
+            Stat("Hours booked", f'{d["hours"]:,g}', note=f'{d["average_hours"]:g} hours per booking on average'),
             Stat("People", d["people"], note="different people made these bookings"),
-            Stat("Most booked", top[0], note=f'{plural(top[1], "booking")}, {top[2]:g} hours'),
+            Stat("Most booked", top[1], unit="bookings" if top[1] != 1 else "booking", note=f'{top[0]} · {top[2]:g} hours'),
         ),
         StatsRow(
             Stat("Cancellation rate", d["cancellation_rate"], unit="%", note=f'{d["cancelled"]} cancelled',

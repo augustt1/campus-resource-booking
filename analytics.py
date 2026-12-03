@@ -239,35 +239,37 @@ def insights(types, usage, hours, k, util=None, days=30):
             "title": f'{k["no_show_rate"]:g}% of bookings were not attended',
             "detail": "Resources were held but left empty. The release after 15 minutes without check-in "
                       "frees them for others; a reminder before the start would help too.",
-            "tone": "down", "link": f"/reports/period?days={days}", "link_text": "See the bookings"}))
+            "tone": "down", "link": f"/reports/period?days={days}", "link_text": "See these bookings"}))
     unused = [u for u in usage if u["bookings"] == 0]
     if usage and unused:
         names = ", ".join(u["resource_name"] for u in unused[:3]) + (" and others" if len(unused) > 3 else "")
         found.append((70, {
-            "title": f"{len(unused)} of {len(usage)} resources were not booked at all in {period}",
+            "title": f"{len(unused)} of {len(usage)} resources were not booked at all in {period}" if days
+                     else f"{len(unused)} of {len(usage)} resources have never been booked",
             "detail": f"For example {names}. These are candidates to move, merge or repurpose.",
-            "tone": "down", "link": "/resources?unused=1&sort=name", "link_text": f"See the {len(unused)} unused rooms"}))
+            "tone": "down", "link": "/resources?unused=1", "link_text": f"See the {len(unused)} unused rooms" if days == 30
+                     else "See rooms unused in the last 30 days"}))
     if total:
         top, low = types[0], types[-1]
         found.append((60, {
             "title": f'{top["label"]} is the most booked type ({_pct(top["value"], total):g}% of bookings)',
             "detail": f'Demand is highest here, so this is where extra {top["label"].lower()} capacity would '
                       "help most, for example by converting a little-used room.",
-            "tone": "up", "link": f'/reports/type?name={quote_plus(top["label"])}', "link_text": "See this type"}))
+            "tone": "up", "link": f'/reports/type?name={quote_plus(top["label"])}', "link_text": f'See the {top["label"]} report'}))
         if low is not top:
             found.append((40, {
-                "title": f'{low["label"]} is the least booked type ({_pct(low["value"], total):g}%)',
+                "title": f'{low["label"]} is the least booked type ({_pct(low["value"], total):g}% of bookings)',
                 "detail": "Before buying more of these, check whether people know they exist and can find "
                           "them; if demand stays low, the budget may be better spent elsewhere.",
                 "tone": "down", "link": f'/reports/type?name={quote_plus(low["label"])}',
-                "link_text": "See this type"}))
+                "link_text": f'See the {low["label"]} report'}))
     if util and util["by_type"]:
         best = util["by_type"][0]
         found.append((50, {
             "title": f'Rooms are booked {util["rate"]:g}% of the time they are open',
             "detail": f'{best["label"]} is the most used type at {best["rate"]:g}%. Low figures mean more '
                       "rooms than demand at most hours: worth knowing before adding space.",
-            "tone": "", "link": "#utilisation", "link_text": "See utilisation"}))
+            "tone": "", "link": "#utilisation", "link_text": "See utilisation by type"}))
     busiest = max(hours, key=lambda h: h["value"], default=None)
     if busiest and busiest["value"]:
         h = int(busiest["label"][:2])
@@ -275,7 +277,7 @@ def insights(types, usage, hours, k, util=None, days=30):
             "title": f'The busiest hour is {h:02d}:00–{(h + 1) % 24:02d}:00',
             "detail": "Plan staff cover, cleaning and maintenance around this peak, and keep the quietest "
                       "hours for work that takes resources out of use.",
-            "tone": "", "link": f"/reports/hour/{h}?days={days or 0}", "link_text": "See this hour"}))
+            "tone": "", "link": f"/reports/hour/{h}?days={days or 0}", "link_text": f"See what is booked at {h:02d}:00"}))
     if k.get("left_early"):
         found.append((20, {
             "title": f'Early check-outs handed back {k["hours_handed_back"]:g} hours',

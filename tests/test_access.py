@@ -2773,3 +2773,33 @@ def test_activity_views_are_chips(client, sign_in_as, monkeypatch):
     assert 'class="log-views"' in page and 'value="block" name="view"' in page
     assert 'href="/activity?view=security&amp;q=lab"' in page or 'href="/activity?view=security&q=lab"' in page
     assert "Showing 0 · click a booking to open it" in page and "so far" not in page
+
+
+# ---------------- Reports: plain wording and tidy numbers ----------------
+def test_insights_have_no_shape_marks():
+    html = str(ui.Insights([{"title": "T", "detail": "D", "tone": "down"}, {"title": "U", "detail": "E", "tone": ""}]))
+    assert "▼" not in html and "▲" not in html and 'class="mark"' not in html
+
+
+def test_stat_keeps_a_word_unit_on_the_same_line():
+    html = str(ui.Stat("Decided in", "10.9", unit="hours"))
+    assert "10.9 " in html or "10.9&nbsp;" in html
+    assert " " not in str(ui.Stat("Rate", "9.8", unit="%"))
+
+
+def test_long_bar_lists_show_the_top_eight_first():
+    rows = [(f"B{i}", 20 - i) for i in range(15)]
+    parts = main._capped_bars(rows)
+    html = "".join(str(p) for p in parts)
+    assert "bars-capped" in html and "Show all 15" in html
+    assert len(main._capped_bars(rows[:9])) == 1                 # nine fit: no button for just one more
+
+
+def test_least_booked_type_says_share_of_bookings():
+    import analytics, inspect
+    src = inspect.getsource(analytics)
+    assert "% of bookings)" in src and "unused=1&sort=name" not in src
+
+
+def test_reports_all_time_is_not_turned_into_30_days():
+    assert main._report_days("0") == 0 and main._report_days("7") == 7 and main._report_days("5") == 30

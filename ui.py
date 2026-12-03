@@ -171,7 +171,7 @@ a.stat:focus-visible{outline:none;border-color:var(--primary);box-shadow:0 0 0 4
 font-variant-numeric:tabular-nums;}
 .stat .number.words{font-size:18px;letter-spacing:-.2px;line-height:1.25;min-height:33px;
 display:flex;align-items:center;}
-.stat .number small{font-size:15px;font-weight:600;letter-spacing:0;color:var(--muted);margin-left:4px;}
+.stat .number small{white-space:nowrap;font-size:15px;font-weight:600;letter-spacing:0;color:var(--muted);margin-left:4px;}
 .stat .note{margin:0;font-size:12px;color:var(--muted);}
 .stat .note.up{color:var(--ok);font-weight:600;} .stat .note.down{color:var(--risk);font-weight:600;}
 .stat.warn{border-color:#f1dca3;background:#fffcf3;}
@@ -402,7 +402,9 @@ a.col.link:hover .col-label{color:var(--dark);font-weight:600;}
 .back-link{display:inline-flex;align-items:center;gap:6px;margin-bottom:14px;font-size:14px;font-weight:600;color:var(--muted);}
 .back-link:hover{color:var(--primary);}
 .stats-row+.stats-row{margin-top:14px;}
-.stats-row+.card{margin-top:22px;}   /* stats above a card: same gap as between cards */
+.stats-row+.card{margin-top:22px;}
+.bars-capped .hbars>.hbar-row:nth-child(n+9){display:none;}
+.bars-more{display:block;width:100%;margin-top:14px;text-align:center;cursor:pointer;font:inherit;}   /* stats above a card: same gap as between cards */
 .hbar-track{height:14px;border-radius:0 4px 4px 0;background:#f3f3f6;}
 .hbar-fill{height:100%;min-width:2px;border-radius:0 4px 4px 0;background:var(--primary);}
 .hbar-value{font-size:14px;font-weight:700;font-variant-numeric:tabular-nums;text-align:right;}
@@ -914,7 +916,10 @@ input.sw:checked::before{left:23px;}
 .report-bar .spacer{flex:1;}
 .mini-h{margin:0 0 10px;font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);}
 .two-col.flat{gap:28px;}
-.insight-link{display:inline-block;margin-top:4px;font-size:13px;font-weight:700;text-decoration:underline;}
+.insight-link{display:inline-block;margin-top:4px;font-size:13px;font-weight:700;text-decoration:none;}
+.insight-link:hover{text-decoration:underline;text-underline-offset:3px;}
+.browse-row{display:flex;flex-wrap:wrap;align-items:flex-end;gap:14px;}
+.browse-quick{display:flex;flex-wrap:wrap;gap:6px;padding-bottom:4px;}
 @media print{
   .site-header,header,nav,footer,.no-print,.chip-row,.back-link,.rp-more,#room-info{display:none!important;}
   .report-bar .chip:not([aria-current]){display:none!important;}
@@ -2036,7 +2041,8 @@ def Stat(label, value, unit="", note="", tone="", note_tone="", href=None):
     body = [
         P(label, cls="label"),
         # A name rather than a figure is set smaller, so it fits the tile.
-        P(str(value), Small(unit) if unit else None, cls="number words" if len(str(value)) > 7 else "number"),
+        P(str(value), "\u00a0" if unit and unit[0].isalpha() else None, Small(unit) if unit else None,
+          cls="number words" if len(str(value)) > 7 else "number"),
         P(note, cls=f"note {note_tone}".strip()) if note else None,
     ]
     cls = f"stat {tone}".strip()
@@ -2225,9 +2231,7 @@ def Insights(items):
     """Findings from the analytics in plain words, each with what to do about it."""
     if not items:
         return P("There is not enough booking data yet to draw conclusions.", cls="muted")
-    marks = {"up": "▲", "down": "▼", "": "i"}
-    return Div(*[Div(Span(marks.get(i["tone"], "i"), cls="mark", aria_hidden="true"),
-                     Div(B(i["title"]), P(i["detail"]),
+    return Div(*[Div(Div(B(i["title"]), P(i["detail"]),
                          A(i["link_text"] + " →", href=i["link"], cls="insight-link") if i.get("link") else None),
                      cls=f'insight {i["tone"]}')
                  for i in items], cls="insights")
