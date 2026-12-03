@@ -442,26 +442,33 @@ def get(session):
 @rt("/account/password")
 def get(session, msg: str = "", kind: str = "error"):
     user = current_user(session)
-    checks = ["len>=12", "len<=128", "upper", "lower", "digit", "special"]
+    # The 128-character limit is still checked, but not listed: nobody gets near it.
+    shown = [(rule, c) for rule, c in zip(auth.PASSWORD_RULES, ["len>=12", "len<=128", "upper", "lower", "digit",
+                                                                 "special"]) if c != "len<=128"]
+    shown.append(("Both new passwords match", "match"))
     form = Form(
         Div(
-            Field("current_password", type="password", autocomplete="current-password", required=True,
-                  label="Current password"),
-            Field("new_password", type="password", autocomplete="new-password", required=True,
-                  label="New password"),
-            Field("confirm_password", type="password", autocomplete="new-password", required=True,
-                  label="Confirm new password"),
-            Div(cls="pw-match", id="pw-match", aria_live="polite"),
-            cls="form-grid",
-        ),
-        P("Your new password needs:", cls="muted", style="margin:16px 0 0;font-size:13px"),
-        Ul(*[Li(rule, data_check=c) for rule, c in zip(auth.PASSWORD_RULES, checks)], cls="rules", id="pw-rules"),
-        Button("Update password", cls="btn btn-primary"),
+            Div(Field("current_password", type="password", autocomplete="current-password", required=True,
+                      label="Current password"),
+                Field("new_password", type="password", autocomplete="new-password", required=True,
+                      label="New password"),
+                Field("confirm_password", type="password", autocomplete="new-password", required=True,
+                      label="Confirm new password"),
+                Div(Button("Update password", cls="btn btn-primary"),
+                    A("Back", href="/account", cls="btn btn-ghost"), cls="pw-actions"),
+                cls="pw-fields"),
+            Div(P("Your new password needs", cls="pw-rules-head"),
+                Ul(*[Li(rule, data_check=c) for rule, c in shown], cls="rules", id="pw-rules"),
+                cls="pw-rules-box", aria_live="polite"),
+            cls="pw-grid"),
         method="post", action="/account/password",
     )
+    name = f'{user.get("first_name", "")} {user.get("last_name", "")}'.strip()
     return Page(
         "Change password",
-        Div(Alert(msg, kind) if msg else None, Card("Choose a new password", form), cls="auth-wrap"),
+        Alert(msg, kind) if msg else None,
+        Card("Choose a new password", form, hint=f"Signed in as {name}" if name else None),
+        subtitle="Pick one you don't use anywhere else. You stay signed in after changing it.",
         active="", user=user,
     )
 

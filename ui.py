@@ -484,6 +484,14 @@ text-align:left;}
 .pw-wrap input{width:100%;box-sizing:border-box;padding-right:72px;}
 .pw-show{position:absolute;right:8px;top:50%;transform:translateY(-50%);height:30px;padding:0 12px;border-radius:999px;
 border:1px solid var(--border);background:#fff;font:inherit;font-size:12px;font-weight:700;cursor:pointer;}
+/* Change password: fields on the left, the rules ticking off on the right. */
+.pw-grid{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:28px;align-items:start;}
+.pw-fields{display:grid;gap:14px;}
+.pw-fields .field{margin:0;}
+.pw-actions{display:flex;gap:10px;margin-top:4px;}
+.pw-rules-box{background:#efeae0;border-radius:16px;padding:14px 16px;}
+.pw-rules-head{margin:0 0 8px;font-weight:700;font-size:14px;}
+.pw-rules-box .rules{columns:1;padding-left:0;margin:0;display:grid;gap:6px;font-size:13px;}
 .rules li{list-style:none;position:relative;padding-left:20px;}
 .rules li::before{content:"○";position:absolute;left:0;color:var(--muted);}
 .rules li.ok{color:#1f7a45;}.rules li.ok::before{content:"✓";color:#1f7a45;font-weight:800;}
@@ -2831,6 +2839,7 @@ document.addEventListener('DOMContentLoaded', function () {
   var match = document.getElementById('pw-match');
   if (!rules || !next) return;
   var tests = {
+    'match': function (p) { return p.length > 0 && again.value === p; },
     'len>=12': function (p) { return p.length >= 12; }, 'len<=128': function (p) { return p.length > 0 && p.length <= 128; },
     'upper': function (p) { return /[A-Z]/.test(p); }, 'lower': function (p) { return /[a-z]/.test(p); },
     'digit': function (p) { return /[0-9]/.test(p); }, 'special': function (p) { return /[^A-Za-z0-9]/.test(p); }
@@ -2839,6 +2848,7 @@ document.addEventListener('DOMContentLoaded', function () {
     rules.querySelectorAll('li').forEach(function (li) {
       li.classList.toggle('ok', tests[li.dataset.check](next.value));
     });
+    if (!match) return;
     if (!again.value) { match.textContent = ''; match.className = 'pw-match'; return; }
     var same = again.value === next.value;
     match.textContent = same ? 'Passwords match' : 'Passwords do not match yet';

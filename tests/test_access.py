@@ -2942,3 +2942,22 @@ def test_my_bookings_can_show_only_no_shows(client, sign_in_as, monkeypatch):
     page = client.get("/bookings?status=no_show").text
     assert asked[0]["status"] == "no_show" and "Showing only your no-shows." in page and "Show all my bookings" in page
     assert ">Upcoming<" not in page                                       # a no-show is always in the past
+
+
+# ---------------- Change password: house layout, rules beside the fields ----------------
+def test_change_password_page_layout_and_rules(client, sign_in_as):
+    sign_in_as(STUDENT)
+    page = client.get("/account/password").text
+    assert "Pick one you don&#x27;t use anywhere else." in page or "Pick one you don't use anywhere else." in page
+    assert 'class="pw-grid"' in page and 'href="/account"' in page and ">Back<" in page
+    assert "Both new passwords match" in page and 'data-check="match"' in page
+    assert "No more than 128 characters" not in page                       # still checked, just not listed
+    assert "Signed in as Alex Chen" in page
+
+
+def test_a_very_long_password_is_still_refused(client, sign_in_as):
+    sign_in_as(STUDENT)
+    long = "Aa1!" * 40
+    r = client.post("/account/password", data={"current_password": "x", "new_password": long,
+                                               "confirm_password": long})
+    assert "no more than 128 characters" in where(r)
