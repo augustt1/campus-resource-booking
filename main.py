@@ -891,7 +891,8 @@ def _cal_state(view="", frm="", day="", dept="", layers="", building=""):
     anchor = parse_date(frm) or date.today()
     first = anchor - timedelta(days=anchor.weekday()) if view == "week" else anchor.replace(day=1)
     chosen = [x for x in (layers or "").split(",") if x in CAL_LAYERS] or list(CAL_LAYERS)
-    return {"view": view, "from": first, "day": parse_date(day), "dept": dept == "1",
+    # dept: "" just mine, "1" my department's rooms too, "all" everything (staff, view only)
+    return {"view": view, "from": first, "day": parse_date(day), "dept": dept == "1", "campus": dept == "all",
             "layers": chosen, "building": building.strip()[:60]}
 
 
@@ -900,7 +901,9 @@ def _cal_query(st, **changes):
     parts = [f'view={v["view"]}', f'from={v["from"].isoformat()}']
     if v.get("day"):
         parts.append(f'day={v["day"].isoformat()}')
-    if v.get("dept"):
+    if v.get("campus"):
+        parts.append("dept=all")
+    elif v.get("dept"):
         parts.append("dept=1")
     if set(v["layers"]) != set(CAL_LAYERS):
         parts.append("layers=" + ",".join(v["layers"]))
@@ -954,10 +957,15 @@ def _cal_filters(st, staff, admin, buildings=()):
             count += 1
             said.append(f'{st["building"]} only')
     else:
-        rows.append(row("My department's rooms", st["dept"], dept=not st["dept"]))
+        if staff:
+            # Staff can look at the whole campus, but only look: no admin tools come with it.
+            rows.append(row("My department's rooms", st["dept"] and not st["campus"], dept=not st["dept"], campus=False))
+            rows.append(row("All of campus", st["campus"], campus=not st["campus"], dept=False))
+        else:
+            rows.append(row("My department's rooms", st["dept"], dept=not st["dept"]))
         building = None
-        count += 1 if st["dept"] else 0
-    reset = _cal_link("Reset", st, cls="cf-reset", layers=list(CAL_LAYERS), building="", dept=False)
+        count += 1 if (st["dept"] or st["campus"]) else 0
+    reset = _cal_link("Reset", st, cls="cf-reset", layers=list(CAL_LAYERS), building="", dept=False, campus=False)
     button = Details(
         Summary(_SLIDERS, "Filters", Span(str(count), cls="cf-count") if count else None,
                 cls="cf-button" + (" active" if count else ""), aria_label=f"Filters{f', {count} on' if count else ''}"),
@@ -995,6 +1003,8 @@ def _cal_items(session, days, st):
                 continue
         elif mine:
             pass
+        elif staff and st.get("campus") and b["status"] != "pending":
+            pass                                  # staff: the whole campus, to look at only
         elif staff and st["dept"] and b.get("resource_department") == mydept and b["status"] != "pending":
             pass                                  # staff: their department's rooms, if switched on
         else:
@@ -1349,13 +1359,15 @@ def _my_calendar(session, st):
                  Span("Click anything for details · ← → to move"), cls="wcal-legend")
     heading = "Campus calendar" if admin else "My calendar"
     hint = ("Everything across campus" if admin else
+            "Everything across campus, to look at only" if st.get("campus") and staff else
             "Your bookings and your department's rooms" if st["dept"] else "Your bookings, requests and waitlist")
     return Div(
         Div(H3(heading), Span(hint, cls="card-hint"), cls="card-head"),
         Div(controls,
             filter_line,
             body, day_panel, legend, cls="card-body"),
-        cls="card mycal", id="mycal", data_view=st["view"], data_dept="1" if st["dept"] else "",
+        cls="card mycal", id="mycal", data_view=st["view"],
+        data_dept="all" if st.get("campus") else "1" if st["dept"] else "",
         data_layers=",".join(st["layers"]),
     )
 
@@ -2337,6 +2349,15 @@ def get(session, resource_id: str = "", booking_date: str = "", start_time: str 
     return HTMLResponse(to_xml(_slot_check(session, r, booking_date, start_time, end_time)))
 
 
+def _purpose_field(value="", required=False):
+    """What the booking is for. A request needs one, so an admin can decide it."""
+    return Div(Label("Purpose", _for="purpose"),
+               Textarea(value, name="purpose", id="purpose", rows=3, required=required,
+                        placeholder="Group revision for the stats exam"),
+               Div("Needed for a request, so an admin can approve it.", cls="help"),
+               cls="field full")
+
+
 def _booking_line(b):
     return f'{b["resource_name"]}, {_pretty_date(b["booking_date"], "%a %d %b")} {b["start_time"]}–{b["end_time"]}'
 
@@ -2370,7 +2391,7 @@ def get(session, msg: str = "", kind: str = "error", resource_id: str = "", d: s
         Div(Div(r["resource_name"], cls="bc-name"), Div(where, cls="bl-meta"),
             Div(f'{r["resource_type"]} · {r["capacity"]} {"person" if r["capacity"] == 1 else "people"} · {rule.summary}',
                 cls="bl-meta"),
-            Div(f'{r["department"]} · needs admin approval', cls="rp-rule approval") if needs else None),
+),
         Div(_info_button(r, label="Info"), A("Change room", href=search, cls="btn btn-ghost btn-sm"),
             cls="row-actions", style="margin-left:auto"),
         cls="book-room")
@@ -2384,7 +2405,7 @@ def get(session, msg: str = "", kind: str = "error", resource_id: str = "", d: s
             Field("end_time", value=end, type="time", step=1800, data_after="start_time", label="Until"),
             _class_size_field(str(parse_int(people, default=""))) if staff else None,
             check,
-            TextArea_("purpose"),
+            _purpose_field(required=request),
             cls="form-grid",
         ),
         Button("Request booking" if request else "Confirm booking", cls="btn btn-primary",
@@ -2400,7 +2421,9 @@ def get(session, msg: str = "", kind: str = "error", resource_id: str = "", d: s
                           cls="alert info", style="display:flex;justify-content:space-between;align-items:center;gap:12px"))
     name = f'{user["first_name"]} {user["last_name"]}'.strip()
     blocks.append(Card("Room and time", room, form, hint=f"Booking as {name}"))
-    return Page("Confirm your booking", *blocks, active="/book", user=user)
+    return Page("Request this room" if request else "Confirm your booking", *blocks, active="/book", user=user,
+                subtitle=("An admin approves or declines it; you will see the answer in My bookings." if request
+                          else "Check the time, then confirm. You can change or cancel it later."))
 
 
 @rt("/bookings/taken")
@@ -2577,12 +2600,12 @@ def get(bid: int, session, msg: str = "", kind: str = "error", back: str = "/boo
             Field("end_time", value=b["end_time"], type="time", step=1800, data_after="start_time", label="Until"),
             check,
             _class_size_field(str(b.get("attendees") or "")) if b.get("user_role") in ("staff", "admin") else None,
-            TextArea_("purpose", value=b["purpose"] or ""),
+            _purpose_field(b["purpose"] or ""),
             cls="form-grid",
         ),
         Hidden(name="back", value=back),
         Button("Save changes", cls="btn btn-primary", id="submit-booking", style="margin-top:18px"),
-        A("Cancel changes", href=back, cls="btn btn-ghost", style="margin-top:18px;margin-left:8px"),
+        A("Back", href=back, cls="btn btn-ghost", style="margin-top:18px;margin-left:8px"),
         method="post", action=f"/bookings/{bid}/edit", data_exclude=str(bid),
     )
     pending = b["status"] == "pending"
@@ -2591,9 +2614,11 @@ def get(bid: int, session, msg: str = "", kind: str = "error", back: str = "/boo
                     "The request is withdrawn and no admin will need to decide it.", cls="muted"),
                   Form(Button("Cancel booking" if not pending else "Withdraw request", cls="btn btn-danger btn-sm"),
                        method="post", action=f'/bookings/{bid}/status?to=cancelled&back={quote_plus(back)}',
-                       **(_ask("Cancel this booking?", "This cannot be undone.", "Cancel booking", no="Keep it")
-                          if not pending else _ask("Withdraw this request?", "No admin will need to decide it.",
-                                                   "Withdraw request", no="Keep it"))))
+                       style="margin-top:12px",
+                       **(_ask("Cancel this booking?", f"{_booking_line(b)}. This cannot be undone.", "Cancel booking",
+                               no="Keep booking")
+                          if not pending else _ask("Withdraw this request?", f"{_booking_line(b)}. No admin will "
+                                                   "need to decide it.", "Withdraw request", no="Keep request"))))
     who = "your booking" if mine else f"{b['user_name']}'s booking"
     return Page(f'Change {b["resource_name"]}', *([Alert(msg, kind)] if msg else []),
                 Card(f'Now: {_booking_line(b)}', form, hint=f"Changing {who}"),
@@ -5160,7 +5185,7 @@ def _book_week(session, p, msg="", kind="info"):
             if outside and not full else None)
     swatch = BUILDING_COLOURS.get(chosen["building"], OTHER_COLOUR)
     legend = Div(Span(I(style=f"background:{OTHER_COLOUR[0]}"), "Booked"),
-                 Span(I(style=f"background:{swatch[0]};box-shadow:inset 0 0 0 2px #161616"), "Yours"),
+                 Span(I(style=f"background:{swatch[0]}"), "Yours (says You)"),
                  Span(I(style="background:repeating-linear-gradient(135deg,#e4ded2 0 3px,#f3efe7 3px 6px)"),
                       "Out of use"),
                  Span("Click a booking for details · click an empty slot to " + ("block it" if admin else "book it"),

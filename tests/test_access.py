@@ -2868,3 +2868,57 @@ def test_cancelling_someone_elses_booking_asks_first(client, bookings_page):
 def test_bookings_history_leaves_out_admin_blocks():
     import inspect, db
     assert "<> 'admin'" in inspect.getsource(db.list_bookings)
+
+
+# ---------------- Booking form: request wording, purpose hint, edit page ----------------
+def _form_room(**kw):
+    return {**ROOM, "building": "Library", "room_code": "LIB-101", "capacity": 6, "icon": "", "floor": "", **kw}
+
+
+def test_confirm_page_has_a_subtitle_and_purpose_hint(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    monkeypatch.setattr(main, "get_resource", lambda rid: _form_room())
+    monkeypatch.setattr(main, "my_overlaps", lambda *a: [])
+    page = client.get(f"/bookings/new?resource_id=3&d={TOMORROW}&at=14:00").text
+    assert "Confirm your booking" in page and "Check the time, then confirm." in page
+    assert 'placeholder="Group revision for the stats exam"' in page
+
+
+def test_a_room_needing_approval_is_a_request_said_once(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    monkeypatch.setattr(main, "get_resource", lambda rid: _form_room(department="Business School"))
+    monkeypatch.setattr(main, "my_overlaps", lambda *a: [])
+    page = client.get(f"/bookings/new?resource_id=3&d={TOMORROW}&at=14:00").text
+    assert "<title>Request this room" in page and "Request booking" in page
+    room_box = page.split('class="book-room"')[1].split("</form>")[0].split('class="form-grid"')[0]
+    assert "needs admin approval" not in room_box                       # said once, in the yellow box
+    assert "belongs to Business School. Say in Purpose why you need it" in page
+
+
+def test_edit_page_says_back_and_names_the_booking_when_cancelling(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    b = {**_mine_tomorrow(), "building": "Library", "room_code": "L1", "user_role": "student"}
+    monkeypatch.setattr(main, "get_booking", lambda bid: b)
+    monkeypatch.setattr(main, "get_resource", lambda rid: _form_room())
+    monkeypatch.setattr(main, "list_resources", lambda **kw: [_form_room()])
+    monkeypatch.setattr(main, "my_overlaps", lambda *a: [])
+    page = client.get("/bookings/7/edit").text
+    assert ">Back<" in page and "Cancel changes" not in page
+    assert f"Camera Kit 1, {main._pretty_date(TOMORROW, '%a %d %b')} 10:00–12:00. This cannot be undone." in page
+
+
+# ---------------- Staff calendar: an "All of campus" option, to look at only ----------------
+def test_staff_can_look_at_the_whole_campus_but_only_look(client, sign_in_as, cal):
+    sign_in_as(STAFF)
+    card = client.get("/calendar/mine?view=week&dept=all").text
+    assert "All of campus" in card and "Everything across campus, to look at only" in card
+    assert "Library Room" in card and "/bookings/4/panel" in card          # others' bookings and blocks
+    assert "Engineering Room" not in card                                   # someone else's request stays private
+    assert "Campus calendar" not in card and "Needs you" not in card and "cf-building" not in card
+    assert 'data-dept="all"' in card
+
+
+def test_students_get_no_campus_option(client, sign_in_as, cal):
+    sign_in_as(STUDENT)
+    card = client.get("/calendar/mine?view=week&dept=all").text
+    assert "All of campus" not in card and "Library Room" not in card

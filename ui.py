@@ -520,7 +520,7 @@ box-shadow:inset 0 0 0 1px rgba(0,0,0,.06);transition:transform .1s ease,box-sha
 .wcal-ev:hover{transform:translateY(-1px);box-shadow:inset 0 0 0 1px rgba(0,0,0,.12),0 4px 12px rgba(0,0,0,.12);z-index:3;}
 .wcal-ev:focus-visible{outline:2px solid var(--dark);outline-offset:1px;z-index:3;}
 .wcal-ev small{display:block;font-weight:500;opacity:.85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-.wcal-ev.mine{box-shadow:inset 0 0 0 2px currentColor;}
+.wcal-ev.mine{box-shadow:none;}
 .wcal-ev.short small{display:none;}
 .wcal-ev{white-space:nowrap;text-overflow:ellipsis;}
 .wcal-adl{font-size:11px;color:var(--muted);text-align:right;padding:6px 8px 6px 0;border-bottom:1px solid var(--border);}
@@ -673,8 +673,7 @@ box-shadow:inset 0 0 0 1px #8a8478;}
 .mc-item.s-pending .mc-who{color:rgba(22,22,22,.7);}
 .mc-item.s-no_show,.mc-item.s-completed{opacity:1;}
 .mc-item:hover{border-color:var(--dark);box-shadow:0 2px 8px rgba(0,0,0,.15);}
-.mc-item.mine{box-shadow:inset 0 0 0 2px #161616;}
-.mc-item.s-blocked.mine{box-shadow:none;}
+/* Your own bookings look like everyone else's: the colour is the status, as on the admin calendar. */
 /* The menu bar: room for the admin's longer menu (with its count badge) on one line,
    and a tighter fit on narrower windows before the phone Menu button takes over. */
 @media(min-width:761px){
@@ -3063,7 +3062,7 @@ MYCAL_JS = r"""
     try {
       var v = localStorage.getItem('calView'), d = localStorage.getItem('calDept'), l = localStorage.getItem('calLayers');
       if ((v && v !== c.dataset.view) || (d && d !== (c.dataset.dept || '')) || (l && l !== c.dataset.layers)) {
-        var q = 'view=' + (v || 'week') + (d === '1' ? '&dept=1' : '') + (l && l.split(',').length < 3 ? '&layers=' + l : '');
+        var q = 'view=' + (v || 'week') + (d === '1' || d === 'all' ? '&dept=' + d : '') + (l && l.split(',').length < 3 ? '&layers=' + l : '');
         swap('/calendar/mine?' + q, null);
       }
     } catch (e) {}
