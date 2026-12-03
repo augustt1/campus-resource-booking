@@ -2683,3 +2683,54 @@ def test_switching_a_room_off_asks_but_switching_on_does_not(client, rooms_page)
     page = client.get("/resources").text
     assert "Take Camera Kit 1 out of use?" in page
     assert "Take Old Store out of use?" not in page                # already off: turning it on needs no question
+
+
+# ---------------- Add / edit a room: sections, chips, building picker ----------------
+@pytest.fixture
+def room_form(sign_in_as, monkeypatch):
+    sign_in_as(ADMIN)
+    monkeypatch.setattr(main, "list_resources", lambda **kw: [_admin_room(building="Library"),
+                                                             _admin_room(building="Oculus")])
+    monkeypatch.setattr(main, "list_departments", lambda: [{"department_id": 1, "name": "Library"}])
+    monkeypatch.setattr(main, "type_names", lambda: ["Classroom", "Study Room"])
+    made = Recorder()
+    monkeypatch.setattr(main, "create_resource", made)
+    return made
+
+
+ROOM_FORM = {"resource_name": "Study Room 9", "resource_type": "Study Room", "capacity": "4",
+             "department_id": "", "floor": "Third floor", "room_code": "LIB3.09", "notes": "",
+             "feature": ["Projector", "Wi-Fi"], "features_other": ""}
+
+
+def test_add_room_form_has_sections_chips_and_rules(client, room_form):
+    page = client.get("/resources/new").text
+    for words in ("What it is", "Where it is", "Features", "Description", "Everyone sees this in Room info",
+                  "Students and staff can book it as soon as you add it.", "Choose a type", "Add room",
+                  "Can be booked", "A new building…", 'class="feat-chip"'):
+        assert words in page
+    assert "Study Room booking rules:" in page                # sent to the page for the rules line
+    assert page.index(">Library<") < page.index(">Oculus<")
+
+
+def test_add_room_with_a_new_building_and_switched_off(client, room_form):
+    r = client.post("/resources/new", data={**ROOM_FORM, "building_pick": main.NEW_BUILDING,
+                                            "building_new": "Science Hub", "is_active": "0"})
+    assert "Study Room 9 added" in where(r)
+    args, kw = room_form.calls[0], room_form.kwargs[0]
+    assert args[2] == "Science Hub" and args[6] is False and kw["features"] == "Projector, Wi-Fi"
+
+
+def test_add_room_with_an_existing_building_can_be_booked(client, room_form):
+    client.post("/resources/new", data={**ROOM_FORM, "building_pick": "Oculus",
+                                        "is_active": ["0", "1"]})        # the hidden 0, then the ticked switch
+    args = room_form.calls[0]
+    assert args[2] == "Oculus" and args[6] is True
+
+
+def test_edit_room_page_moves_display_to_the_top(client, room_form, monkeypatch):
+    monkeypatch.setattr(main, "get_resource", lambda rid: _admin_room(is_active=True))
+    page = client.get("/resources/3/edit").text
+    assert "Save changes" in page and "Delete this room" in page and "Remove this room" not in page
+    assert page.index("Open check-in display") < page.index("What it is")
+    assert "Changes show straight away in Find a room and Room info." in page

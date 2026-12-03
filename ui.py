@@ -864,6 +864,40 @@ transition:left .15s;box-shadow:0 1px 2px rgba(0,0,0,.25);}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);}
 .badge.tag{font-size:10px;padding:2px 8px;margin-top:3px;}
 .warn-text{color:#b3261e;}
+/* Add / edit a room: sections like the room list, feature chips, a Can be booked switch. */
+.room-card{padding:20px 22px;}
+.room-form{display:grid;gap:22px;}
+.rf-section{display:grid;gap:10px;}
+.rf-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;}
+.rf-head h4{margin:0;font-size:16px;font-weight:800;}
+.rf-head .muted{font-size:12px;}
+.rf-grid{display:grid;gap:14px;}
+.rf-grid.what{grid-template-columns:1.5fr 1.2fr .6fr 1.4fr;}
+.rf-grid.where{grid-template-columns:1.5fr 1fr 1fr;}
+.rf-grid .field{margin:0;}
+.rf-rules{font-size:13px;color:var(--muted);background:#efeae0;border-radius:12px;padding:8px 12px;}
+.rf-newb[hidden]{display:none;}
+.rf-newb{max-width:420px;}
+.feat-chips{display:flex;flex-wrap:wrap;gap:6px;}
+.feat-chip{position:relative;display:inline-flex;align-items:center;padding:6px 13px;border-radius:999px;cursor:pointer;
+font-size:13px;font-weight:600;background:var(--card,#fff);box-shadow:inset 0 0 0 1px var(--line,var(--border));user-select:none;}
+.feat-chip input{position:absolute;opacity:0;width:1px;height:1px;margin:0;pointer-events:none;}
+.feat-chip:has(input:checked){background:#161616;color:#fff;box-shadow:none;}
+.feat-chip:has(input:focus-visible){outline:2px solid #161616;outline-offset:2px;}
+.rf-other,.rf-notes{width:100%;box-sizing:border-box;border:1px solid var(--line,var(--border));border-radius:14px;
+background:var(--card,#fff);padding:10px 12px;font:inherit;font-size:14px;}
+.rf-other{height:42px;}
+.rf-notes{resize:vertical;min-height:72px;}
+.rf-other:focus,.rf-notes:focus{outline:none;border-color:#161616;box-shadow:0 0 0 4px rgba(22,22,22,.1);}
+.rf-actions{display:flex;align-items:center;gap:10px;}
+.rf-actions .spacer{flex:1;}
+.rf-active{display:inline-flex;align-items:center;gap:10px;font-size:14px;font-weight:600;cursor:pointer;}
+input.sw{appearance:none;-webkit-appearance:none;position:relative;width:44px;height:24px;border-radius:999px;margin:0;
+background:#d8d2c5;cursor:pointer;transition:background .15s;}
+input.sw::before{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;
+transition:left .15s;}
+input.sw:checked{background:#1f9d55;}
+input.sw:checked::before{left:23px;}
 .feature-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:6px 12px;margin:6px 0 10px;}
 .disp-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:10px;}
 .disp-card{display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:16px;background:var(--paper,#f3efe7);}
@@ -1269,6 +1303,9 @@ T .alert.error{background:var(--red-t);border-color:transparent;color:#8a160f;}
 T .alert.warn{background:var(--yel-t);border-color:transparent;color:#5c4400;}
 T .field input,T .field select,T .field textarea,T .dp-trigger{background:var(--card);border-color:var(--line);border-radius:14px;}
 T .field input:focus,T .field select:focus,T .field textarea:focus,T .dp-trigger:focus-visible,T .dp-trigger[aria-expanded=true]{border-color:var(--ink);box-shadow:0 0 0 4px rgba(22,22,22,.1);}
+/* Tick boxes and radio buttons, everywhere: no grey box when clicked; a clear ring only for keyboard users. */
+input[type=checkbox]:focus,input[type=radio]:focus,T .field input[type=checkbox]:focus,T .field input[type=radio]:focus{box-shadow:none;outline:none;}
+input[type=checkbox]:focus-visible,input[type=radio]:focus-visible,T .field input[type=checkbox]:focus-visible,T .field input[type=radio]:focus-visible{outline:2px solid #161616;outline-offset:2px;box-shadow:none;}
 T .dp-pop{background:var(--card);border-color:var(--line);border-radius:22px;}
 T .dp-day.today{box-shadow:inset 0 0 0 1.5px var(--red);color:var(--red);}
 T .dp-day.sel,T .dp-day.sel:hover{background:var(--primary);color:#fff;font-weight:700;box-shadow:none;}
@@ -2604,6 +2641,28 @@ document.addEventListener('DOMContentLoaded', function () {
 """
 
 
+ROOM_FORM_JS = r"""
+// Add / edit a room: show the chosen type's booking rules, and a name box for a new building.
+document.addEventListener('DOMContentLoaded', function () {
+  var form = document.querySelector('.room-form');
+  if (!form) return;
+  var type = form.elements['resource_type'], rules = document.getElementById('rf-rules');
+  var map = JSON.parse(rules.dataset.rules || '{}');
+  function showRules() { rules.textContent = map[type.value] || 'Choose a type to see its booking rules.'; }
+  type.addEventListener('change', showRules);
+  var pick = form.elements['building_pick'], box = document.getElementById('rf-newb');
+  var name = form.elements['building_new'];
+  function showNew() {
+    var on = pick.value === '__new';
+    box.hidden = !on; name.required = on;
+    if (on) name.focus();
+  }
+  pick.addEventListener('change', showNew);
+  box.hidden = pick.value !== '__new';
+});
+"""
+
+
 BLOCK_JS = r"""
 // Block a resource: search the room list, count what is ticked, fill in a
 // whole day, and keep each room's state right as the date and times change.
@@ -3010,6 +3069,7 @@ def Page(title, *content, subtitle=None, active="/", actions=None, user=None, he
             Script(PASSWORD_JS),
             Script(BLOCK_JS),
             Script(ROOMS_JS),
+            Script(ROOM_FORM_JS),
             Script(MYCAL_JS),
         ),
         Body(

@@ -15,6 +15,7 @@
 #             block a resource (maintenance, an exam...) instead, which
 #             keeps it free of bookings but is not counted as demand.
 # ------------------------------------------------------------
+import json
 import logging
 import os
 import threading
@@ -1659,40 +1660,69 @@ def _info_button(r, label="More info", cls="btn btn-ghost btn-sm"):
 CLOSED_NOTE = "Room closed by an admin"
 
 
+NEW_BUILDING = "__new"
+ADD_ROOM_SUB = "Students and staff can book it as soon as you add it."
+EDIT_ROOM_SUB = "Changes show straight away in Find a room and Room info."
+
+
 def _resource_form(r=None, action="/resources/new", v=None):
-    """Add or edit a room. v: values typed in, kept when the form comes back with a message."""
+    """Add or edit a room, in the sections the room list uses: what it is, where
+    it is, its features and a description. v: values typed in, kept when the form
+    comes back with a message."""
     v = v or {}
     g = lambda k, d="": v.get(k, r[k] if r and r.get(k) is not None else d)
     feats = [f.strip() for f in (g("features") or "").split(",") if f.strip()]
     others = ", ".join(f for f in feats if f not in FEATURE_CHOICES)
     depts = list_departments()
+    types = type_names()
+    rules = {t: f"{t} booking rules: {rule_for(t).summary}" for t in types}
+    rtype = g("resource_type")
+    buildings = sorted({x["building"] for x in list_resources() if x["building"]})
+    building = g("building")
+    if building and building not in buildings:
+        buildings = sorted(buildings + [building])
+    active = str(g("is_active", True)) in ("True", "1")
+
+    def section(title, *body, note=None):
+        return Div(Div(H4(title), Span(note, cls="muted") if note else None, cls="rf-head"), *body, cls="rf-section")
+
     return Form(
-        Div(
-            Field("resource_name", value=g("resource_name"), label="Name", required=True, maxlength=str(MAX_NAME)),
-            SelectField("resource_type", type_names(), value=g("resource_type"), label="Type"),
-            Field("capacity", value=g("capacity", 1), type="number", min=1, max=MAX_CAPACITY, label="Seats",
-                  help_text="1 for a piece of equipment"),
+        section("What it is", Div(
+            Field("resource_name", value=g("resource_name"), label="Name", required=True, maxlength=str(MAX_NAME),
+                  placeholder="Study Room 3.05"),
+            SelectField("resource_type", types, value=rtype, blank="" if rtype else "Choose a type", label="Type"),
+            Field("capacity", value=g("capacity", 1), type="number", min=1, max=MAX_CAPACITY, label="Seats"),
             SelectField("department_id", [(str(d["department_id"]), d["name"]) for d in depts],
-                        value=str(g("department_id") or ""), blank="No owner (open to everyone)", label="Department",
-                        ),
-            Field("building", value=g("building"), label="Building"),
-            Field("floor", value=g("floor"), label="Floor", placeholder="e.g. Ground floor"),
-            Field("room_code", value=g("room_code"), label="Room code", placeholder="e.g. OC1.05"),
-            SelectField("is_active", [("1", "Active"), ("0", "Inactive (cannot be booked)")],
-                        value="1" if str(g("is_active", True)) in ("True", "1") else "0", label="Status"),
-            Div(Label("Features", _for="features-other"),
-                Div(*[Label(Input(type="checkbox", name="feature", value=f, checked=f in feats), " " + f,
-                            cls="rp-toggle") for f in FEATURE_CHOICES], cls="feature-grid"),
-                Input(name="features_other", id="features-other", value=others,
-                      placeholder="Anything else, separated by commas (e.g. PCs x30, 3D printer)"),
-                Div("Step-free access is what the Book a room filter uses.", cls="help"),
-                cls="field", style="grid-column:1/-1"),
-            TextArea_("notes", value=g("notes")),
-            cls="form-grid",
-        ),
-        Button("Save", cls="btn btn-primary", style="margin-top:18px"),
-        A("Cancel", href="/resources", cls="btn btn-ghost", style="margin-top:18px;margin-left:8px"),
-        method="post", action=action,
+                        value=str(g("department_id") or ""), blank="Open to everyone", label="Department"),
+            cls="rf-grid what"),
+            Div(rules.get(rtype, "Choose a type to see its booking rules."), cls="rf-rules", id="rf-rules",
+                data_rules=json.dumps(rules))),
+        section("Where it is", Div(
+            SelectField("building_pick", buildings + [(NEW_BUILDING, "A new building…")], value=building,
+                        blank="Choose a building", label="Building"),
+            Field("floor", value=g("floor"), label="Floor", placeholder="Third floor"),
+            Field("room_code", value=g("room_code"), label="Room code", placeholder="LIB3.05"),
+            cls="rf-grid where"),
+            Div(Field("building_new", label="New building's name", placeholder="Science Concourse"),
+                cls="rf-newb", id="rf-newb", hidden=True)),
+        section("Features",
+                Div(*[Label(Input(type="checkbox", name="feature", value=f, checked=f in feats), f, cls="feat-chip")
+                      for f in FEATURE_CHOICES], cls="feat-chips", role="group", aria_label="Features"),
+                Input(name="features_other", id="features-other", value=others, cls="rf-other",
+                      placeholder="Anything else", aria_label="Other features"),
+                note="Step-free access shows in the Book a room filter"),
+        section("Description",
+                Textarea(g("notes"), name="notes", id="notes", rows=3, cls="rf-notes",
+                         placeholder="Quiet room with a large table, near the lifts", aria_label="Description"),
+                note="Everyone sees this in Room info"),
+        Div(Button("Save changes" if r else "Add room", cls="btn btn-primary"),
+            A("Cancel", href="/resources", cls="btn btn-ghost"),
+            Span(cls="spacer"),
+            Label(Span("Can be booked"), Hidden(name="is_active", value="0"),
+                  Input(type="checkbox", name="is_active", value="1", checked=active, role="switch", cls="sw"),
+                  cls="rf-active"),
+            cls="rf-actions"),
+        method="post", action=action, cls="room-form",
     )
 
 
@@ -1700,6 +1730,9 @@ def _read_room_form(f):
     """The room form's fields, tidied, plus any error."""
     v = {k: (f.get(k) or "").strip() for k in ("resource_name", "resource_type", "capacity", "building", "floor",
                                                "room_code", "notes", "is_active", "department_id")}
+    if not v["building"]:            # the form picks a building, or names a new one
+        pick = (f.get("building_pick") or "").strip()
+        v["building"] = (f.get("building_new") or "").strip()[:80] if pick == NEW_BUILDING else pick
     feats = [x for x in f.getlist("feature") if x in FEATURE_CHOICES]
     feats += [x.strip() for x in (f.get("features_other") or "").split(",") if x.strip()]
     v["features"] = ", ".join(dict.fromkeys(feats))[:400]
@@ -1742,7 +1775,7 @@ def get(session):
     guard = admin_only(session, "/resources")
     if guard:
         return guard
-    return Page("Add a room", Card("Room details", _resource_form()),
+    return Page("Add a room", Div(_resource_form(), cls="card room-card"), subtitle=ADD_ROOM_SUB,
                 active="/resources", user=current_user(session))
 
 
@@ -1753,8 +1786,8 @@ async def post(req, session):
         return guard
     v, err = _read_room_form(await req.form())
     if err:
-        return Page("Add a room", Alert(err, "error"), Card("Room details", _resource_form(v=v)),
-                    active="/resources", user=current_user(session))
+        return Page("Add a room", Alert(err, "error"), Div(_resource_form(v=v), cls="card room-card"),
+                    subtitle=ADD_ROOM_SUB, active="/resources", user=current_user(session))
     create_resource(v["resource_name"], v["resource_type"], v["building"], v["room_code"], int(v["capacity"]),
                     v["notes"], v["is_active"] != "0", department_id=v["department_id"], floor=v["floor"],
                     features=v["features"])
@@ -1770,19 +1803,17 @@ def get(rid: int, session, msg: str = "", kind: str = "error"):
     r = get_resource(rid)
     if not r:
         return go("/resources", "Room not found.", "error")
-    danger = Card("Remove this room",
+    danger = Card("Delete this room",
                   P("Deleting removes it for good, and only works for a room that has never been booked. "
-                    "To stop bookings but keep its history, make it inactive instead.", cls="muted"),
-                  Div(A("Open its check-in display", href=f"/resources/{rid}/display", target="_blank",
-                        cls="btn btn-ghost btn-sm"),
-                      Form(Button("Delete room", cls="btn btn-danger btn-sm"), method="post",
-                           action=f"/resources/{rid}/delete", style="display:inline",
-                           **_ask(f'Delete {r["resource_name"]} for good?', "This cannot be undone.",
-                                  "Delete room")),
-                      cls="row-actions"))
+                    "To stop bookings but keep its history, switch off Can be booked instead.", cls="muted"),
+                  Form(Button("Delete room", cls="btn btn-danger btn-sm"), method="post",
+                       action=f"/resources/{rid}/delete", style="margin-top:12px",
+                       **_ask(f'Delete {r["resource_name"]} for good?', "This cannot be undone.", "Delete room")))
     return Page(f'Edit {r["resource_name"]}', *([Alert(msg, kind)] if msg else []),
-                Card("Room details", _resource_form(r, f"/resources/{rid}/edit")), danger,
-                active="/resources", user=current_user(session))
+                Div(_resource_form(r, f"/resources/{rid}/edit"), cls="card room-card"), danger,
+                subtitle=EDIT_ROOM_SUB, active="/resources", user=current_user(session),
+                actions=[A("Open check-in display", href=f"/resources/{rid}/display", target="_blank",
+                           cls="btn btn-ghost")])
 
 
 @rt("/resources/{rid}/edit")
@@ -1797,8 +1828,8 @@ async def post(rid: int, req, session):
     v, err = _read_room_form(f)
     if err:
         return Page(f'Edit {r["resource_name"]}', Alert(err, "error"),
-                    Card("Room details", _resource_form(r, f"/resources/{rid}/edit", v=v)),
-                    active="/resources", user=current_user(session))
+                    Div(_resource_form(r, f"/resources/{rid}/edit", v=v), cls="card room-card"),
+                    subtitle=EDIT_ROOM_SUB, active="/resources", user=current_user(session))
     closing = r["is_active"] and v["is_active"] == "0"
     stranded = future_bookings_for(rid) if closing else []
     if stranded and f.get("confirm") != "1":
