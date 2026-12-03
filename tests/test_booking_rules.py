@@ -643,7 +643,8 @@ def _booking_id(purpose):
 def test_nobody_checked_in_after_fifteen_minutes_frees_the_rest(room, student_id):
     today = date.today().isoformat()
     db.create_booking(room["resource_id"], student_id, today, "10:00", "12:00", "Missed it")
-    assert db.release_no_shows(now=_at("10:14")) == []                     # still within 15 minutes
+    assert [r for r in db.release_no_shows(now=_at("10:14"))
+            if r["resource_id"] == room["resource_id"]] == []                   # still within 15 minutes
     released = [r for r in db.release_no_shows(now=_at("10:16")) if r["resource_id"] == room["resource_id"]]
     assert len(released) == 1 and released[0]["end_time"] == "10:16" and released[0]["booked_until"] == "12:00"
     b = db.get_booking(_booking_id("Missed it"))

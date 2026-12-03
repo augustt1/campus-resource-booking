@@ -911,7 +911,7 @@ text-decoration:none;cursor:pointer;}
 .rc-clear:hover{color:var(--dark);text-decoration:underline;text-underline-offset:3px;}
 .rc-building{border-top:1px solid var(--border);}
 .rc-building:first-child{border-top:0;}
-.rc-building[hidden]{display:none;}
+.rc-building[hidden],.rc-list[hidden]{display:none;}
 .rc-bhead{display:flex;align-items:center;gap:10px;padding:11px 14px;cursor:pointer;list-style:none;}
 .rc-bhead::-webkit-details-marker{display:none;}
 .rc-bhead::before{content:"▸";font-size:12px;color:var(--muted);transition:transform .15s;}
@@ -930,6 +930,25 @@ cursor:pointer;}
 .rc-name{display:block;font-weight:700;font-size:14px;}
 .rc-meta{display:block;font-size:12px;color:var(--muted);}
 .rc-row[hidden]{display:none;}
+/* Rooms (admin): the Block a resource list, with a full row per room. */
+.rm .rc-bhead{cursor:pointer;}
+.rm-row{display:grid;grid-template-columns:30px minmax(0,2.2fr) 70px minmax(0,1.5fr) 110px 48px auto;gap:12px;
+align-items:center;padding:9px 14px;border-top:1px solid var(--border);}
+.rm-row[hidden]{display:none;}
+.rm-row.off{background:#f6f3ec;}
+.rm-row.off .rc-name{color:var(--muted);}
+.rm-row .rp-icon{width:30px;height:30px;font-size:14px;}
+.rm-seats{font-size:13px;}
+.rm-dept{font-size:13px;font-weight:600;}
+.rm-dept+.badge{margin-top:3px;}
+.rm-n{font-size:13px;font-weight:700;}
+.rm .rc-meta.rm-unused{color:#c8251d;font-weight:600;}
+.rm-acts{display:flex;gap:6px;justify-content:flex-end;}
+.rm-searchrow{display:flex;gap:8px;align-items:center;}
+.rm-searchrow .rp-input{flex:1;min-width:0;}
+.rm-searchrow .chip{white-space:nowrap;}
+.rm-show{cursor:pointer;font:inherit;}
+.rm-show[aria-pressed=true]{background:var(--dark);color:#fff;border-color:var(--dark);}
 /* The app's own "Are you sure?" pop-up. */
 dialog.ask{border:0;border-radius:20px;padding:22px 24px 18px;width:min(440px,calc(100vw - 32px));
 box-shadow:0 24px 60px rgba(0,0,0,.25);background:var(--card,#fff);color:var(--dark);}
@@ -2540,6 +2559,51 @@ INFO_JS = r"""
 """
 
 
+ROOMS_JS = r"""
+// Rooms (admin): the search, the type chips and the Unused / Out of use chips narrow
+// the building groups, the way Block a resource does. Any filter opens the buildings it matches.
+document.addEventListener('DOMContentLoaded', function () {
+  var box = document.getElementById('rooms-list');
+  if (!box) return;
+  var search = document.getElementById('rm-search'), groups = box.querySelectorAll('.rc-building');
+  var none = box.querySelector('.rc-none'), count = box.querySelector('.rm-count');
+  function pressed(sel) { var b = box.querySelector(sel + '[aria-pressed=true]'); return b ? b.dataset : {}; }
+  function narrow() {
+    var q = search.value.trim().toLowerCase(), type = pressed('.rc-type').type || '',
+        show = pressed('.rm-show').show || '', shown = 0, filtering = !!(q || type || show);
+    groups.forEach(function (g) {
+      var here = 0;
+      g.querySelectorAll('.rm-row').forEach(function (r) {
+        var ok = (!q || r.dataset.search.indexOf(q) !== -1) && (!type || r.dataset.type === type)
+          && (show !== 'unused' || r.dataset.unused) && (show !== 'off' || r.dataset.off);
+        r.hidden = !ok; if (ok) here++;
+      });
+      g.hidden = !here; shown += here;
+      g.open = filtering && here > 0 ? true : (filtering ? false : g.open);
+    });
+    none.hidden = shown > 0;
+    count.textContent = !shown ? 'No rooms match' : shown + (shown === 1 ? ' room' : ' rooms') + (filtering ? (shown === 1 ? ' matches' : ' match') : '');
+    box.querySelector('.rc-list').hidden = !shown;
+  }
+  box.addEventListener('click', function (e) {
+    var chip = e.target.closest('.rc-type, .rm-show');
+    if (!chip) return;
+    if (chip.classList.contains('rc-type')) {
+      box.querySelectorAll('.rc-type').forEach(function (c) { c.setAttribute('aria-pressed', c === chip ? 'true' : 'false'); });
+    } else {
+      var on = chip.getAttribute('aria-pressed') !== 'true';
+      box.querySelectorAll('.rm-show').forEach(function (c) { c.setAttribute('aria-pressed', 'false'); });
+      chip.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+    narrow();
+  });
+  search.addEventListener('input', narrow);
+  search.addEventListener('keydown', function (e) { if (e.key === 'Enter') e.preventDefault(); });
+  narrow();
+});
+"""
+
+
 BLOCK_JS = r"""
 // Block a resource: search the room list, count what is ticked, fill in a
 // whole day, and keep each room's state right as the date and times change.
@@ -2945,6 +3009,7 @@ def Page(title, *content, subtitle=None, active="/", actions=None, user=None, he
             Script(ASK_JS),
             Script(PASSWORD_JS),
             Script(BLOCK_JS),
+            Script(ROOMS_JS),
             Script(MYCAL_JS),
         ),
         Body(

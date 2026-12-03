@@ -1386,7 +1386,6 @@ def _new_action(session):
 
 
 # ---------------- Resources ----------------
-ROOMS_PAGE = 25
 FEATURE_CHOICES = ["Projector", "Large screen", "Whiteboard", "Lecture capture", "Microphone", "Hearing loop",
                    "Video-call kit", "Movable furniture", "Power sockets", "Wi-Fi", "Step-free access"]
 
@@ -1401,11 +1400,6 @@ def _room_usage(days=30):
     return out
 
 
-def _rooms_url(**v):
-    keep = {k: x for k, x in v.items() if x not in ("", None, "all", ROOMS_PAGE)}
-    return "/resources" + ("?" + "&".join(f"{k}={quote_plus(str(x))}" for k, x in keep.items()) if keep else "")
-
-
 def _active_switch(r, back):
     """A small on/off switch. Turning a room off checks its future bookings first."""
     on = r["is_active"]
@@ -1415,7 +1409,9 @@ def _active_switch(r, back):
                        aria_label=f'{r["resource_name"]}: {"active" if on else "inactive"}. Change it.'),
                 Hidden(name="back", value=back),
                 method="post", action=f'/resources/{r["resource_id"]}/active?on={"0" if on else "1"}',
-                style="display:inline")
+                style="display:inline",
+                **(_ask(f'Take {r["resource_name"]} out of use?', "Nobody can book it until you turn it back on.",
+                        "Take out of use", no="Keep it in use") if on else {}))
 
 
 def _staff_displays(session, q=""):
@@ -1441,84 +1437,89 @@ def _staff_displays(session, q=""):
 
 
 @rt("/resources")
-def get(session, msg: str = "", kind: str = "info", rtype: str = "", q: str = "", building: str = "",
-        status: str = "", sort: str = "", unused: str = "", limit: str = ""):
+def get(session, msg: str = "", kind: str = "info", rtype: str = "", q: str = "", status: str = "",
+        unused: str = ""):
     # Students find rooms on Book a room. Staff get the room displays;
-    # admins get the full list to add, edit and close rooms.
+    # admins get every room, grouped by building like Block a resource.
     if not is_staff(session):
         return RedirectResponse("/book?view=list" + (f"&rtype={quote_plus(rtype)}" if rtype else ""), status_code=303)
     if not is_admin(session):
         return _staff_displays(session, q.strip()[:60])
     user = current_user(session)
-    types = type_names()
-    rtype = rtype if rtype in types else ""
-    status = status if status in ("active", "inactive", "all") else "all"
-    sort = sort if sort in ("name", "least", "most") else "name"
-    q = q.strip()[:60]
-    size = parse_int(limit, default=ROOMS_PAGE, min_val=1, max_val=500)
-    got = _together(rooms=lambda: list_resources(rtype=rtype), usage=_room_usage)
+    got = _together(rooms=lambda: list_resources(), usage=_room_usage)
     usage, every = got["usage"], got["rooms"]
-    buildings = sorted({r["building"] for r in every if r["building"]})
-    rooms = [r for r in every
-             if (not building or r["building"] == building)
-             and (status == "all" or r["is_active"] == (status == "active"))
-             and (not unused or usage.get(r["resource_id"], (0, 0))[0] == 0)
-             and (not q or q.lower() in f'{r["resource_name"]} {r["building"]} {r["room_code"]} '
-                                        f'{r.get("features") or ""}'.lower())]
-    if sort == "least":
-        rooms.sort(key=lambda r: (usage.get(r["resource_id"], (0, 0))[0], r["resource_name"]))
-    elif sort == "most":
-        rooms.sort(key=lambda r: (-usage.get(r["resource_id"], (0, 0))[0], r["resource_name"]))
-    here = _rooms_url(q=q, rtype=rtype, building=building, status=status, sort=sort, unused=unused,
-                      limit=size if size != ROOMS_PAGE else "")
+    rtype = rtype if rtype in {r["resource_type"] for r in every} else ""
+    show = "inactive" if status == "inactive" else ("unused" if unused else "")
+
+    def used(r):
+        return usage.get(r["resource_id"], (0, 0.0))
 
     def row(r):
-        n, rate = usage.get(r["resource_id"], (0, 0.0))
-        open_to_all = not outside_department(None, r["department"])
-        return Tr(
-            Td(Div(Span(r["icon"], cls="rp-icon", aria_hidden="true"),
-                   Div(Div(r["resource_name"], cls="cell-main"),
-                       Div(" · ".join(x for x in (r["building"], r.get("floor"), r["room_code"]) if x), cls="cell-sub")),
-                   cls="day-room")),
-            Td(r["resource_type"], cls="cell-sub"),
-            Td(r["capacity"]),
-            Td(Div(r["department"] or "—", cls="cell-main"),
-               Span("open to all", cls="badge confirmed tag") if open_to_all and r["department"] else None),
-            Td(Div(f'{n} booking{"s" if n != 1 else ""}', cls="cell-main"),
-               Div(f"{rate:g}% used", cls="cell-sub") if n else Div("unused", cls="cell-sub warn-text")),
-            Td(_active_switch(r, here)),
-            Td(Div(_info_button(r, label="Info"),
-                   A("Edit", href=f'/resources/{r["resource_id"]}/edit', cls="btn btn-ghost btn-sm"),
-                   cls="row-actions", style="justify-content:flex-end;flex-wrap:nowrap")))
+        n, rate = used(r)
+        name = r["resource_name"]
+        code = r["room_code"] if r["room_code"] and r["room_code"] not in name else ""
+        open_to_all = r["department"] and not outside_department(None, r["department"])
+        return Div(
+            Span(r["icon"], cls="rp-icon", aria_hidden="true"),
+            Div(Div(name, cls="rc-name"),
+                Div(" · ".join(x for x in (code, r.get("floor"), r["resource_type"]) if x), cls="rc-meta")),
+            Span(f'{r["capacity"]} seat{"s" if r["capacity"] != 1 else ""}', cls="rm-seats"),
+            Div(Div(r["department"] or "No department", cls="rm-dept"),
+                Span("open to all", cls="badge confirmed tag") if open_to_all else None),
+            Div(Div(f'{n} booking{"s" if n != 1 else ""}', cls="rm-n"),
+                Div(f"{rate:g}% used", cls="rc-meta") if n else Div("unused", cls="rc-meta rm-unused")),
+            _active_switch(r, "/resources"),
+            Div(_info_button(r, label="Info"),
+                A("Edit", href=f'/resources/{r["resource_id"]}/edit', cls="btn btn-ghost btn-sm"), cls="rm-acts"),
+            cls="rm-row" + ("" if r["is_active"] else " off"), data_type=r["resource_type"],
+            data_unused="1" if r["is_active"] and not n else "", data_off="" if r["is_active"] else "1",
+            data_search=" ".join(str(x) for x in (name, r["building"], r["room_code"], r["resource_type"],
+                                                  r["department"], r.get("features")) if x).lower())
 
-    shown = rooms[:size]
-    filters = Form(
-        Div(Field("q", value=q, type="search", label="Search", placeholder="Name, code, building or feature"),
-            SelectField("building", buildings, value=building, blank="All buildings", label="Building"),
-            SelectField("rtype", types, value=rtype, blank="All types", label="Type"),
-            SelectField("status", [("all", "Active and inactive"), ("active", "Active"), ("inactive", "Inactive")],
-                        value=status, label="Status"),
-            SelectField("sort", [("name", "Name"), ("least", "Least used first"), ("most", "Most used first")],
-                        value=sort, label="Sort"),
-            Div(Label(Input(type="checkbox", name="unused", value="1", checked=bool(unused)),
-                      " Unused in 30 days", cls="rp-toggle"),
-                Button("Filter", cls="btn btn-primary"),
-                A("Clear", href="/resources", cls="btn btn-ghost") if here != "/resources" else None,
-                cls="book-actions", style="margin:0"),
-            cls="book-bar rooms"),
-        method="get", action="/resources", cls="card book-card")
-    unused_n = sum(1 for r in every if r["is_active"] and usage.get(r["resource_id"], (0, 0))[0] == 0)
+    by_building = {}
+    for r in sorted(every, key=lambda r: (r["building"] or "Other", r["resource_name"])):
+        by_building.setdefault(r["building"] or "Other", []).append(r)
+    groups = []
+    for building, rooms in by_building.items():
+        idle = sum(1 for r in rooms if r["is_active"] and not used(r)[0])
+        off = sum(1 for r in rooms if not r["is_active"])
+        notes = [f'{len(rooms)} room{"s" if len(rooms) != 1 else ""}'] + ([f"{idle} unused"] if idle else []) \
+            + ([f"{off} out of use"] if off else [])
+        groups.append(Details(Summary(Span(building, cls="rc-bname"), Span(" · ".join(notes), cls="rc-bcount"),
+                                      cls="rc-bhead"),
+                              Div(*[row(r) for r in rooms], cls="rc-rows"), cls="rc-building"))
+
+    types_here = {r["resource_type"] for r in every}
+    chips = [Button("All types", type="button", cls="chip rc-type", data_type="",
+                    aria_pressed="false" if rtype else "true")]
+    chips += [Button(label, type="button", cls="chip rc-type", data_type=t, aria_pressed="true" if t == rtype else "false")
+              for t, label in ROOM_TYPE_CHIPS if t in types_here]
+    shows = [Button("Unused only", type="button", cls="chip rm-show", data_show="unused",
+                    aria_pressed="true" if show == "unused" else "false"),
+             Button("Out of use only", type="button", cls="chip rm-show", data_show="off",
+                    aria_pressed="true" if show == "inactive" else "false")]
+
+    active = [r for r in every if r["is_active"]]
+    idle_all = sum(1 for r in active if not used(r)[0])
+    busiest = max(active, key=lambda r: used(r)[0], default=None)
+    tiles = StatsRow(
+        Stat("Active", len(active), note="can be booked"),
+        Stat("Out of use", len(every) - len(active), note="switched off", href="/resources?status=inactive"),
+        Stat("Unused", idle_all, note="no bookings in 30 days", href="/resources?unused=1"),
+        Stat("Busiest room", used(busiest)[0] if busiest else 0, unit="bookings",
+             note=busiest["resource_name"] if busiest and used(busiest)[0] else "no bookings in 30 days"))
+    rooms_box = Div(
+        Div(Label("Search", _for="rm-search"), Span(f"{len(every)} rooms", cls="rm-count muted"), cls="rc-head"),
+        Div(Input(type="search", id="rm-search", cls="rp-input", value=q.strip()[:60],
+                  placeholder="Search rooms, buildings, codes or features…", aria_label="Search rooms"),
+            *shows, cls="rm-searchrow", role="group", aria_label="Search and show"),
+        Div(*chips, cls="rc-types", role="group", aria_label="Room type"),
+        Div(*groups, cls="rc-list"),
+        P("No rooms match. Try another type or search.", cls="muted rc-none", hidden=True),
+        cls="rc rm field", id="rooms-list")
     return Page(
-        "Rooms", *([Alert(msg, kind)] if msg else []), filters,
-        Card(f"{len(rooms)} room{'s' if len(rooms) != 1 else ''}" + (" (filtered)" if len(rooms) != len(every) else ""),
-             DataTable(["Room", "Type", "Seats", "Department", "Last 30 days", "Active", ""],
-                       [row(r) for r in shown], empty_msg="No rooms match. Try fewer filters."),
-             A(f"Show {min(ROOMS_PAGE, len(rooms) - len(shown))} more",
-               href=_rooms_url(q=q, rtype=rtype, building=building, status=status, sort=sort, unused=unused,
-                               limit=size + ROOMS_PAGE),
-               cls="rp-more", style="display:block;width:auto;text-align:center;text-decoration:none;margin:12px 16px")
-             if len(rooms) > len(shown) else None,
-             hint=f"{unused_n} active room{'s' if unused_n != 1 else ''} unused in the last 30 days", flush=True),
+        "Rooms", *([Alert(msg, kind)] if msg else []), tiles,
+        Card("All rooms", rooms_box, hint="Switch a room off to stop bookings. Its history stays."),
         subtitle="Every bookable room and piece of equipment: add, edit, or take one out of use.",
         active="/resources", user=user,
         actions=[A(*_plus("Add a room"), href="/resources/new", cls="btn btn-primary")],

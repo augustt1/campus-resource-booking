@@ -2639,3 +2639,47 @@ def test_tied_top_bars_are_all_picked_out():
     assert html.count("hbar-row top") == 2
     assert "hbar-row top" not in str(ui.HBarChart([("A", 2), ("B", 2)]))   # all tied: none stand out
     assert str(ui.HBarChart([("A", 1)])).count("hbar-row top") == 1
+
+
+# ---------------- Rooms (admin): grouped by building, like Block a resource ----------------
+@pytest.fixture
+def rooms_page(sign_in_as, monkeypatch):
+    sign_in_as(ADMIN)
+    rooms = [_admin_room(resource_id=1, resource_name="Business School WBS0.004", building="Business School",
+                         room_code="WBS0.004", resource_type="Classroom", is_active=True, department="Business School"),
+             _admin_room(resource_id=2, resource_name="Camera Kit 1", building="Media Centre", room_code="MC-KIT1",
+                         resource_type="Specialist Equipment", is_active=True, department=None),
+             _admin_room(resource_id=3, resource_name="Old Store", building="Media Centre", room_code="MC-9",
+                         resource_type="Classroom", is_active=False, department=None)]
+    monkeypatch.setattr(main, "list_resources", lambda **kw: rooms)
+    monkeypatch.setattr(main, "_room_usage", lambda days=30: {1: (4, 2.5)})
+    return rooms
+
+
+def test_rooms_are_grouped_by_building(client, rooms_page):
+    page = client.get("/resources").text
+    assert page.count('class="rc-building"') == 2
+    assert "1 room" in page and "2 rooms · 1 unused · 1 out of use" in page
+    assert "Ground floor · Classroom" in page                      # WBS0.004 is in the name, so not repeated
+    assert "MC-KIT1 · Ground floor · Specialist Equipment" in page
+    assert 'data-type="Specialist Equipment"' in page and ">Equipment<" in page
+
+
+def test_rooms_stats_and_filter_links(client, rooms_page):
+    page = client.get("/resources").text
+    for label in ("Active", "Out of use", "Unused", "Busiest room"):
+        assert label in page
+    assert 'href="/resources?status=inactive"' in page and 'href="/resources?unused=1"' in page
+    assert "Business School WBS0.004" in page.split("Busiest room")[1].split("All rooms")[0]
+
+
+def test_rooms_filters_start_from_the_address(client, rooms_page):
+    page = client.get("/resources?unused=1&rtype=Classroom").text
+    assert 'data-show="unused" aria-pressed="true"' in page
+    assert 'data-type="Classroom" aria-pressed="true"' in page
+
+
+def test_switching_a_room_off_asks_but_switching_on_does_not(client, rooms_page):
+    page = client.get("/resources").text
+    assert "Take Camera Kit 1 out of use?" in page
+    assert "Take Old Store out of use?" not in page                # already off: turning it on needs no question
