@@ -387,7 +387,7 @@ DEEP_DIVE_KINDS = ("week", "month", "hour", "type", "building", "period")
 # How a booking ended, as people should read it: a confirmed booking whose
 # time has passed is over, and whether it was checked into matters.
 OUTCOMES = {"checked_in": "Checked in", "not_checked_in": "Not checked in", "completed": "Completed",
-            "upcoming": "Still to come", "cancelled": "Cancelled", "no_show": "No show"}
+            "upcoming": "Still to come", "cancelled": "Cancelled", "no_show": "No-show"}
 
 
 def outcome_of(b, now=None):

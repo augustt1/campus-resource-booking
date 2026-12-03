@@ -510,7 +510,7 @@ def _attendance(b):
     early = f' (early; booked from {b["booked_start"]})' if b.get("booked_start") else ""
     if b.get("status") == "no_show":
         if b.get("booked_end"):
-            return f'Released at {b["end_time"]}: nobody checked in'
+            return f'Released at {b["end_time"]} because nobody checked in'
         return "Nobody checked in"
     if b.get("booked_end"):
         back = minutes_between(b["end_time"], b["booked_end"])
@@ -1179,7 +1179,7 @@ def _next_line(session):
     # Check in / Check out right here when it is open (this used to be a separate card).
     buttons = _attendance_buttons(b, back="/")
     if b.get("checked_in") and buttons:
-        extra = f' You checked in at {b["checked_in"]}: check out when you leave, to free the time you do not use.'
+        extra = f" You checked in at {b['checked_in']}. Check out when you leave, so the time you don't use is freed for others."
     return Div(Strong(f'Next: {b["resource_name"]} '), f"{when}{on}.{extra}", *buttons,
                cls="hero-next" + (" ready" if buttons else ""))
 
@@ -1463,7 +1463,7 @@ def get(session, msg: str = "", kind: str = "info", rtype: str = "", q: str = ""
                 Div(" · ".join(x for x in (code, r.get("floor"), r["resource_type"]) if x), cls="rc-meta")),
             Span(f'{r["capacity"]} seat{"s" if r["capacity"] != 1 else ""}', cls="rm-seats"),
             Div(Div(r["department"] or "No department", cls="rm-dept"),
-                Span("open to all", cls="badge confirmed tag") if open_to_all else None),
+                Span("open to everyone", cls="badge confirmed tag") if open_to_all else None),
             Div(Div(f'{n} booking{"s" if n != 1 else ""}', cls="rm-n"),
                 Div(f"{rate:g}% used", cls="rc-meta") if n else Div("unused", cls="rc-meta rm-unused")),
             _active_switch(r, "/resources"),
@@ -2103,7 +2103,8 @@ def get(session, msg: str = "", kind: str = "info", who: str = "", q: str = "", 
                          href=page_url(soon=soon + UPCOMING_PAGE)) if len(upcoming) > soon else None,
                        hint="Click a booking for details and every action", flush=True))
     blocks.append(Card("History",
-                       DataTable(base, with_months(history), empty_msg="No past bookings yet."),
+                       DataTable(base, with_months(history), empty_msg="None of your bookings match." if status
+                                 else "No past bookings yet."),
                        A(f"Show {HISTORY_PAGE} more", cls="rp-more",
                          style="display:block;width:auto;text-align:center;text-decoration:none;margin:12px 16px",
                          href=here + ("&" if "?" in here else "?") + "&".join(
@@ -2376,10 +2377,12 @@ def get(session, msg: str = "", kind: str = "error", resource_id: str = "", d: s
         return RedirectResponse(search, status_code=303)
     rule = rule_for(r["resource_type"])
     if not r["is_active"] or (rule.staff_only and user["role"] == "student"):
-        return go(search, f'{r["resource_name"]} cannot be booked by you. Choose another room.', "error")
+        why = "is out of use" if not r["is_active"] else "can only be booked by staff"
+        return go(search, f'{r["resource_name"]} {why}. Choose another room.', "error")
     needs = outside_department(_department(session), r["department"])
     staff = is_staff(session)
-    where = " · ".join(x for x in (r["building"], r.get("floor"), r["room_code"]) if x)
+    code = r["room_code"] if r["room_code"] and r["room_code"] not in r["resource_name"] else ""
+    where = " · ".join(x for x in (r["building"], r.get("floor"), code) if x)
     room = Div(
         Span(r["icon"], cls="ri-icon", aria_hidden="true"),
         Div(Div(r["resource_name"], cls="bc-name"), Div(where, cls="bl-meta"),
@@ -3355,6 +3358,11 @@ def _page_top(user, active):
 ui.PAGE_TOP = _page_top
 
 
+def _hours(x):
+    """3.5 -> '3.5 hours', 1 -> '1 hour'."""
+    return f"{x:g} hour" + ("" if x == 1 else "s")
+
+
 def _got_slot(n):
     """The small line under a waitlist bar: how many of those queuing got the slot."""
     return "No one got a slot" if not n else f'{n} got a slot'
@@ -3370,7 +3378,7 @@ def _capped_bars(rows, show=8):
                    onclick="this.previousElementSibling.classList.remove('bars-capped');this.remove()")]
 
 
-WAIT_OUTCOMES = {"claimed": ("You got it", "confirmed"), "expired": ("Expired: it never freed up", "completed"),
+WAIT_OUTCOMES = {"claimed": ("You got the slot", "confirmed"), "expired": ("Expired: it never freed up", "completed"),
                  "left": ("You left the queue", "completed")}
 
 
@@ -4289,7 +4297,7 @@ def _block_form(session, v, msg="", kind="error", review=None):
             Div(Label("\u00a0", cls="rc-spacer", aria_hidden="true"),
                 Button("All day", type="button", id="all-day", cls="btn btn-ghost", data_allday="1"), cls="field"),
             SelectField("reason", list(BLOCK_REASONS), value=v["reason"], label="Reason"),
-            Field("details", value=v["details"], label="Details", placeholder="e.g. projector repair, MSc exam",
+            Field("details", value=v["details"], label="Details", placeholder="Projector repair, MSc exam",
                   help_text="Needed when the reason is Other. Everyone sees it."),
             SelectField("repeat", BLOCK_REPEATS,
                         value=v["repeat"], label="Repeat"),
@@ -4422,7 +4430,7 @@ def get(bid: int, session, msg: str = "", kind: str = "error"):
             Field("start_time", value=b["start_time"], type="time", step=1800, label="From"),
             Field("end_time", value=_end_of(b), type="time", step=1800, label="Until"),
             SelectField("reason", list(BLOCK_REASONS), value=reason, label="Reason"),
-            Field("details", value=details, label="Details", placeholder="e.g. projector repair, MSc exam"),
+            Field("details", value=details, label="Details", placeholder="Projector repair, MSc exam"),
             cls="form-grid"),
         Button("Save changes", cls="btn btn-primary", style="margin-top:18px"),
         A("Cancel", href="/blocks", cls="btn btn-ghost", style="margin-top:18px;margin-left:8px"),
@@ -4977,7 +4985,7 @@ def _book_list(session, p, msg="", kind="info"):
         suggestions,
         Div(*groups, cls="rc-list bl-list rc") if groups else P("No rooms match. Try fewer filters.", cls="muted"),
         P(f"Left out: {why}." + ("" if p["taken"] else " "),
-          A("Show booked rooms too", href=_book_url(p, taken="1")) if not p["taken"] and left_out["already booked"]
+          A("Show booked too", href=_book_url(p, taken="1")) if not p["taken"] and left_out["already booked"]
           else None, cls="cal-more") if why else None,
         hint=("Smallest room that fits first; your own department's before others" if p["people"]
               else "Grouped by building")))
@@ -5186,7 +5194,6 @@ def _book_week(session, p, msg="", kind="info"):
             if outside and not full else None)
     swatch = BUILDING_COLOURS.get(chosen["building"], OTHER_COLOUR)
     legend = Div(Span(I(style=f"background:{OTHER_COLOUR[0]}"), "Booked"),
-                 Span(I(style=f"background:{swatch[0]}"), "Yours (says You)"),
                  Span(I(style="background:repeating-linear-gradient(135deg,#e4ded2 0 3px,#f3efe7 3px 6px)"),
                       "Out of use"),
                  Span("Click a booking for details · click an empty slot to " + ("block it" if admin else "book it"),
@@ -5254,8 +5261,8 @@ def get(session):
     def hours(n):
         return f"{n:g} hour{'' if n == 1 else 's'}"
     rules = [Tr(Td(name), Td(r.hours_text), Td(hours(r.max_hours)),
-                Td("once" if r.per_day == 1 else f"{r.per_day} times"),
-                Td(f"up to {r.max_days_ahead // 7} weeks ahead" if r.max_days_ahead else "any time"),
+                Td("Once" if r.per_day == 1 else f"{r.per_day} times"),
+                Td(f"Up to {r.max_days_ahead // 7} weeks ahead" if r.max_days_ahead else "Any time"),
                 Td("Staff only, with the class size" if r.staff_only else "Everyone"))
              for name, r in TYPE_RULES.items()]
     who = [
@@ -5446,7 +5453,7 @@ def get(session, days: str = "", which: str = ""):
     h_note, h_tone = vs("booked_hours")
     c_note, c_tone = vs("cancellation_rate", less_is_better=True)
     s_note, s_tone = vs("no_show_rate", less_is_better=True)
-    buildings = [(b["label"] or "Unspecified", b["value"],
+    buildings = [(b["label"] or "Other", b["value"],
                   f'{b["cancelled"]} cancelled ({round((b["cancelled"] / b["value"]) * 100) if b["value"] else 0}%)',
                   f'/reports/building?name={quote_plus(b["label"])}' if b["label"] else None)
                  for b in got["buildings"]]
@@ -5472,7 +5479,7 @@ def get(session, days: str = "", which: str = ""):
              StatsRow(
                  Stat("Total bookings", k["total_bookings"], note=n_note or span, note_tone=n_tone),
                  Stat("Hours booked", f'{k["booked_hours"]:,g}',
-                      note=h_note or f'{k["average_hours"]:g} hours per booking on average', note_tone=h_tone),
+                      note=h_note or f'{_hours(k["average_hours"])} per booking on average', note_tone=h_tone),
                  Stat("Cancellation rate", k["cancellation_rate"], unit="%",
                       note=c_note or f'{k["cancelled_bookings"]} cancelled', note_tone=c_tone,
                       tone="warn" if k["cancellation_rate"] > 12 else ""),
@@ -5530,7 +5537,7 @@ def get(session, days: str = "", which: str = ""):
                  hint=period),
             Card("Rooms out of use",
                  HBarChart([(b["label"], b["hours"], f'{b["blocks"]} block{"s" if b["blocks"] != 1 else ""}')
-                            for b in got["blocks"]], unit=" h") if got["blocks"]
+                            for b in got["blocks"]], unit=" hours") if got["blocks"]
                  else P("No rooms were blocked in this period.", cls="muted"),
                  hint=f"{period}: hours blocked, by reason"),
             cls="two-col"),
@@ -5610,9 +5617,9 @@ def _breakdown_page(session, d, limit="", export=None, more=None):
         StatsRow(
             Stat("Bookings", d["kept"], note=f'that went ahead, plus {d["cancelled"]} cancelled' if d["cancelled"]
                  else "none cancelled"),
-            Stat("Hours booked", f'{d["hours"]:,g}', note=f'{d["average_hours"]:g} hours per booking on average'),
+            Stat("Hours booked", f'{d["hours"]:,g}', note=f'{_hours(d["average_hours"])} per booking on average'),
             Stat("People", d["people"], note="different people made these bookings"),
-            Stat("Most booked", top[1], unit="bookings" if top[1] != 1 else "booking", note=f'{top[0]} · {top[2]:g} hours'),
+            Stat("Most booked", top[1], unit="bookings" if top[1] != 1 else "booking", note=f'{top[0]} · {_hours(top[2])}'),
         ),
         StatsRow(
             Stat("Cancellation rate", d["cancellation_rate"], unit="%", note=f'{d["cancelled"]} cancelled',
@@ -5640,10 +5647,10 @@ def _breakdown_page(session, d, limit="", export=None, more=None):
     hours = Card("Times of day", ColumnChart(d["by_hour"], show_values=False, label_every=3,
                                              note="Number of these bookings running during each hour."),
                  hint="00:00 to 24:00")
-    types = Card("By resource type", HBarChart([(n, c, f"{h:g} hours") for n, c, h in d["by_type"]]))
-    buildings = Card("By building", HBarChart([(n or "Unspecified", c, f"{h:g} hours")
+    types = Card("By resource type", HBarChart([(n, c, _hours(h)) for n, c, h in d["by_type"]]))
+    buildings = Card("By building", HBarChart([(n or "Other", c, _hours(h))
                                                for n, c, h in d["by_building"]]))
-    resources = Card("Most booked resources", HBarChart([(n, c, f"{h:g} hours") for n, c, h in d["top_resources"]]),
+    resources = Card("Most booked resources", HBarChart([(n, c, _hours(h)) for n, c, h in d["top_resources"]]),
                      hint="Top 8")
     people = Card("Who booked the most", HBarChart(d["top_people"]), hint="Top 6")
     outcome = Card("How the bookings ended",

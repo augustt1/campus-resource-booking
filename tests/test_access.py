@@ -1254,7 +1254,7 @@ def test_students_do_not_see_teaching_spaces_on_the_booking_form(client, sign_in
     # Students cannot reach the confirm step for one either.
     sign_in_as(STUDENT)
     monkeypatch.setattr(main, "get_resource", lambda rid: hall)
-    assert "cannot be booked by you" in where(client.get("/bookings/new?resource_id=9"))
+    assert "can only be booked by staff" in where(client.get("/bookings/new?resource_id=9"))
 
 
 def test_staff_still_cannot_cancel_someone_elses_lecture_booking(client, sign_in_as, monkeypatch):
@@ -1388,7 +1388,7 @@ def test_book_list_shows_free_until_and_hides_booked_rooms(client, sign_in_as, c
     page = client.get(f"/book?d={TOMORROW}&start=10:00&end=12:00&people=3").text
     assert "Free until 15:00" in page                                   # Snug Room's next booking
     assert "Busy Room" not in page.split("Left out")[0]                 # booked: hidden by default
-    assert "Show booked rooms too" in page
+    assert "Show booked too" in page
     results = page.split('class="rc-list bl-list rc"')[1]
     assert results.index("Snug Room") < results.index("Big Room")       # smallest that fits first
     assert "Book again:" in page and "/bookings/new?resource_id=2" in page     # rooms you book most
@@ -2066,7 +2066,7 @@ def test_help_numbers_come_from_the_settings(client, monkeypatch):
     monkeypatch.setattr(main, "KEEP_SIGNINS_DAYS", 45)
     page = client.get("/help").text
     assert "signed out after 7 minutes of inactivity" in page and "45 days" in page
-    assert "1 hours" not in page and "up to 12 weeks ahead" in page              # lecture halls and classrooms
+    assert "1 hours" not in page and "Up to 12 weeks ahead" in page              # lecture halls and classrooms
     assert "never who booked it" in page and "Download my data" in page
     for anchor in ("booking", "approval", "checking-in", "changes", "waitlist", "signing-in", "privacy"):
         assert f'href="#{anchor}"' in page and f'id="{anchor}"' in page
@@ -3027,3 +3027,16 @@ def test_too_early_check_in_is_a_note_not_an_error(client, sign_in_as, monkeypat
     monkeypatch.setattr(main, "_check_in_problem", lambda b: "Check-in opens at 09:45, 15 minutes before your booking.")
     r = client.get("/bookings/7/checkin")
     assert "kind=info" in r.headers["location"]
+
+
+# ---------------- Final check: one hour, calm wording ----------------
+def test_hours_say_hour_for_one():
+    assert main._hours(1) == "1 hour" and main._hours(3.5) == "3.5 hours" and main._hours(0) == "0 hours"
+
+
+def test_final_wording_has_no_old_phrases():
+    import inspect
+    src = inspect.getsource(main)
+    for old in ("e.g. projector", "Show booked rooms too", ": nobody checked in", '"You got it"',
+                "to free the time you do not use", "Unspecified"):
+        assert old not in src, old
