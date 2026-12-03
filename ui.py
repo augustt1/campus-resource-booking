@@ -1115,6 +1115,7 @@ tr.now-row td{background:#fff6d6;}
 .cell-purpose{font-style:italic;}
 tr.month-row td{background:transparent!important;font-size:12px;font-weight:800;text-transform:uppercase;
 letter-spacing:.06em;color:var(--muted);padding-top:18px;padding-bottom:6px;}
+.help-rules td:nth-child(2),.help-rules td:nth-child(5){white-space:nowrap;}
 .bk-filters{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) auto;gap:12px;align-items:end;}
 .bk-filters .field{margin:0;}
 @media(max-width:800px){.bk-filters{grid-template-columns:1fr;}}

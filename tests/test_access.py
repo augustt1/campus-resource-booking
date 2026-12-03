@@ -1538,7 +1538,7 @@ def test_booking_side_panel_respects_privacy(client, sign_in_as, monkeypatch):
 def test_help_and_privacy_is_readable_before_signing_in(client):
     page = client.get("/help")
     assert page.status_code == 200
-    for text in ("Booking a room", "Lecture Hall", "Staff only", "Your privacy", "Who booked it, and why",
+    for text in ("Booking a room", "Lecture Hall", "Staff only", "Privacy", "Who booked it, and why",
                  "Supabase Auth", "activity log", "no-show"):
         assert text in page.text, text
 
@@ -2961,3 +2961,14 @@ def test_a_very_long_password_is_still_refused(client, sign_in_as):
     r = client.post("/account/password", data={"current_password": "x", "new_password": long,
                                                "confirm_password": long})
     assert "no more than 128 characters" in where(r)
+
+
+# ---------------- Help and privacy: matches the app as it is now ----------------
+def test_help_describes_the_current_booking_page(client, sign_in_as):
+    sign_in_as(STAFF)
+    page = client.get("/help").text
+    assert "Choose Step-free only" in page and "Rooms are grouped by building" in page
+    assert "type or building" not in page and "Tick Step-free access" not in page
+    assert "all of campus, to look at only" in page and "Times a day" in page
+    assert '>Approval<' in page and "When it needs approval" not in page
+    assert f"Last updated {main.HELP_UPDATED}" in page

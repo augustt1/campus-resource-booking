@@ -5257,7 +5257,7 @@ def get(req):
 # "privacy preservation" criterion, in plain words. Readable before signing in.
 # Every number on it comes from the settings the app itself uses, so it
 # cannot drift out of step with the rules.
-HELP_UPDATED = "2 December 2026"
+HELP_UPDATED = "3 December 2026"
 
 
 @rt("/help")
@@ -5292,11 +5292,12 @@ def get(session):
         ("Sign-ins, including failed ones (email partly hidden, never the password)",
          "To spot password guessing", f"{KEEP_SIGNINS_DAYS} days"),
     ]
+    # One short name per section, used both for the jump links and as the section's title.
     sections = [
-        ("booking", "Booking a room"), ("approval", "When it needs approval"), ("checking-in", "Checking in"),
-        ("changes", "If your booking changes"), ("waitlist", "The waitlist"), ("signing-in", "Signing in"),
-        ("privacy", "Your privacy"),
+        ("booking", "Booking a room"), ("approval", "Approval"), ("checking-in", "Checking in"),
+        ("changes", "Changes"), ("waitlist", "Waitlist"), ("signing-in", "Signing in"), ("privacy", "Privacy"),
     ]
+    title = dict(sections)
     if role in ("staff", "admin"):
         sections.insert(0, ("your-role", "For staff" if role == "staff" else "For admins"))
 
@@ -5309,6 +5310,7 @@ def get(session):
             Ul(Li("Lecture halls and classrooms are for teaching: only staff can book them, up to 12 weeks ahead, "
                   "and you give the class size, which must fit the room."),
                Li("My bookings has a Mine / Everyone switch: Everyone shows who has a room, read only."),
+               Li("Your calendar's Filters can show your department's rooms or all of campus, to look at only."),
                Li("Room displays (under Bookings) opens the check-in code screen for any room, for the screen "
                   "by its door."), cls="help-list"))
     elif role == "admin":
@@ -5326,23 +5328,23 @@ def get(session):
         "Help and privacy",
         Nav(*[A(t, href=f"#{a}", cls="chip") for a, t in sections], cls="help-toc", aria_label="On this page"),
         role_card,
-        section("booking", "Booking a room",
-                Ul(Li("Use ", A("Book a room", href="/book"), ": search by time, group size, type or building, "
-                      "then choose Book. The smallest room that fits your group comes first."),
-                   Li("Need step-free access? Tick Step-free access on Book a room. Each room's Info panel says "
+        section("booking", title["booking"],
+                Ul(Li("Use ", A("Book a room", href="/book"), ": search by time and group size, pick a room type, "
+                      "then choose Book. Rooms are grouped by building, and the smallest room that fits comes first."),
+                   Li("Need step-free access? Choose Step-free only on Book a room. Each room's Info panel says "
                       "how to get there and what it has, such as a hearing loop."),
                    Li("You can change or cancel your own booking until it starts: open it in My bookings."),
                    Li("Each kind of room has its own rules, shown on every room:"), cls="help-list"),
-                DataTable(["Type", "Open", "Longest booking", "Per person, per room, per day", "How far ahead",
-                           "Who can book"], rules)),
-        section("approval", "When a booking needs approval",
+                Div(DataTable(["Type", "Open", "Longest booking", "Times a day", "How far ahead", "Who can book"],
+                              rules), cls="help-rules")),
+        section("approval", title["approval"],
                 Ul(Li("Holding two rooms at the same time, or booking a room that belongs to another department, "
                       "sends a request to an admin instead of booking straight away."),
                    Li("Open to everyone: rooms owned by " + " and ".join(SHARED_DEPARTMENTS) + ". Other "
                       "departments' rooms need approval unless they are yours."),
                    Li("Say why in Purpose. A request does not hold the room until it is approved."),
                    Li(f"You can have up to {MAX_PENDING_REQUESTS} requests waiting at once."), cls="help-list")),
-        section("checking-in", "Checking in, checking out and no-shows",
+        section("checking-in", title["checking-in"],
                 Ul(Li("Check in with the 4-digit code on the screen by the room. It changes every 20 seconds, "
                       "so it shows you are really there. It checks you in as soon as you type the 4th digit."),
                    Li(f"You can check in up to {CHECK_IN_EARLY} minutes early if the room is free."),
@@ -5351,20 +5353,20 @@ def get(session):
                    Li(f"After {CHECKIN_TRIES} wrong codes, check-in pauses for {CHECKIN_LOCKOUT // 60} minutes; "
                       "staff at the desk can check you in."),
                    Li("Leaving early? Check out, and the rest of your time is freed for others."), cls="help-list")),
-        section("changes", "If your booking changes",
+        section("changes", title["changes"],
                 Ul(Li("An admin may need a room for maintenance, an exam or an event, or may close a room. If that "
                       "affects your booking it is cancelled, and My bookings shows why (for example "
                       "“Cancelled by an admin: Maintenance”)."),
                    Li("A declined request shows the reason the admin gave."),
                    Li("A request nobody decides before its slot starts closes as “Not decided in time”."),
                    cls="help-list")),
-        section("waitlist", "The waitlist",
+        section("waitlist", title["waitlist"],
                 Ul(Li("If a room is taken, join its waitlist. If it frees up, the first person waiting is offered "
                       f"it and has {OFFER_MINUTES} minutes to claim it. The offer appears at the top of every page, "
                       "with a countdown."),
                    Li("If you already have something at that time, you can claim it as a request instead."),
                    Li(f"You can wait for up to {MAX_WAITS} slots at once."), cls="help-list")),
-        section("signing-in", "Signing in",
+        section("signing-in", title["signing-in"],
                 Ul(Li(f"You are signed out after {IDLE_MINUTES} minutes of inactivity, so a shared computer is not "
                       "left signed in."),
                    Li(f"After {SIGNIN_TRIES} wrong passwords for an email, sign-in pauses for "
@@ -5372,7 +5374,7 @@ def get(session):
                    Li("Forgot your password? Accounts are issued by the university, so Learning Resources resets "
                       "it: ask at the Library help desk with your university ID. Nobody will ever email you a link "
                       "asking for your password."), cls="help-list")),
-        section("privacy", "Your privacy",
+        section("privacy", title["privacy"],
                 P("Who can see what:", cls="muted", style="margin-bottom:8px"),
                 DataTable(["Information", "Students", "Staff", "Admins"], [Tr(*[Td(x) for x in r]) for r in who]),
                 P("What we store, why, and for how long:", cls="muted", style="margin:18px 0 8px"),
