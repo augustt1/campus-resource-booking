@@ -1466,7 +1466,7 @@ def test_student_calendar_shows_only_their_own_and_their_waitlist(client, sign_i
         {"booking_date": date.today().isoformat(), "start_time": "12:00", "resource_name": "Queued Room",
          "status": "waiting", "position": 2}])
     card = client.get("/calendar/mine?view=week").text
-    assert "Mine Room" in card and "Queued Room" in card and "waiting #2" in card
+    assert "Mine Room" in card and "Queued Room" in card and "#2 in the queue" in card
     for other in ("Library Room", "Engineering Room", "Blocked Room", "Lib User"):
         assert other not in card
     assert "My calendar" in card and 'data-panel="/bookings/1/panel' in card
@@ -1845,11 +1845,15 @@ def test_room_form_saves_department_floor_and_features(client, sign_in_as, monke
                                "features": "Projector, Step-free access, PCs x4"}
 
 
-def test_staff_get_room_displays_not_the_admin_list(client, sign_in_as, monkeypatch):
-    sign_in_as(STAFF)
+def test_room_displays_are_for_admins_only(client, sign_in_as, monkeypatch):
     monkeypatch.setattr(main, "list_resources", lambda **kw: [_admin_room(is_active=True)])
+    monkeypatch.setattr(main, "_room_usage", lambda days=30: {})
+    sign_in_as(STAFF)
+    assert where(client.get("/resources")).startswith("/book")              # staff: basics only
+    assert "Room displays" not in client.get("/bookings").text
+    sign_in_as(ADMIN)
     page = client.get("/resources").text
-    assert "Open display" in page and "/resources/3/display" in page and "/resources/3/edit" not in page
+    assert 'href="/resources/3/display"' in page and ">Display<" in page    # on each Rooms row
 
 
 
@@ -2998,3 +3002,28 @@ def test_waitlist_odds_say_person_for_one(client, sign_in_as, monkeypatch):
     monkeypatch.setattr(main, "waitlist_odds", lambda ids: {3: (1, 1)})
     page = client.get("/waitlist").text
     assert "freed for 1 of 1 person who waited" in page and "1 of 1 people" not in page
+
+
+def test_a_room_line_that_only_repeats_the_name_is_left_out():
+    assert "cell-sub" not in str(ui.Cell("Humanities H0.52", "Humanities H0.52"))
+    assert "cell-sub" in str(ui.Cell("Silent Pod 1", "Library LIB-G04"))
+
+
+# ---------------- Door screen and check-in: no repeats, calmer notes ----------------
+def test_door_screen_does_not_repeat_the_name_and_reads_cleanly(client, sign_in_as, monkeypatch):
+    sign_in_as(ADMIN)
+    room = _admin_room(resource_name="Humanities H0.52", building="Humanities", room_code="H0.52", is_active=True)
+    monkeypatch.setattr(main, "get_resource", lambda rid: room)
+    monkeypatch.setattr(main, "_display_status", lambda rid: ("Free for the rest of the day. Book it in Campus Booking.",
+                                                              "Nothing else today"))
+    page = client.get("/resources/3/display").text
+    assert page.count("Humanities H0.52") == 2                              # the title and the heading only
+    assert 'class="where"' not in page and ": book it" not in page
+
+
+def test_too_early_check_in_is_a_note_not_an_error(client, sign_in_as, monkeypatch):
+    sign_in_as(STUDENT)
+    monkeypatch.setattr(main, "_attendance_target", lambda s, bid: (booking("student-1"), None))
+    monkeypatch.setattr(main, "_check_in_problem", lambda b: "Check-in opens at 09:45, 15 minutes before your booking.")
+    r = client.get("/bookings/7/checkin")
+    assert "kind=info" in r.headers["location"]

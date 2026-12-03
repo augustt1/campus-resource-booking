@@ -1113,7 +1113,7 @@ def _status_word(b):
 def _cal_wait(w):
     return A(Span(cls="mc-shape ring", aria_hidden="true"), Span(w["start_time"], cls="mc-time"),
              Span(w["resource_name"], cls="mc-what"),
-             Span("offered" if w["status"] == "offered" else f'waiting #{w["position"]}', cls="mc-who"),
+             Span("Offered to you" if w["status"] == "offered" else f'#{w["position"]} in the queue', cls="mc-who"),
              href="/waitlist", cls="mc-item s-wait", title="Waitlist place")
 
 
@@ -1436,37 +1436,13 @@ def _active_switch(r, back):
                         "Take out of use", no="Keep it in use") if on else {}))
 
 
-def _staff_displays(session, q=""):
-    """Staff: just find a room and open its check-in code screen."""
-    rooms = [r for r in list_resources(active_only=True)
-             if not q or q.lower() in f'{r["resource_name"]} {r["building"]} {r["room_code"]}'.lower()]
-    cards = [Div(Span(r["icon"], cls="rp-icon", aria_hidden="true"),
-                 Div(Div(r["resource_name"], cls="cell-main"),
-                     Div(" · ".join(x for x in (r["building"], r.get("floor"), r["room_code"]) if x), cls="cell-sub")),
-                 A("Open display", href=f'/resources/{r["resource_id"]}/display', target="_blank",
-                   cls="btn btn-primary btn-sm", style="margin-left:auto"),
-                 cls="disp-card")
-             for r in rooms[:60]]
-    return Page(
-        "Room displays",
-        Form(Field("q", value=q, type="search", label="Find a room", placeholder="Name, building or code"),
-             Button("Search", cls="btn btn-primary"), cls="filters", method="get", action="/resources"),
-        Card(f"{len(rooms)} room{'s' if len(rooms) != 1 else ''}", Div(*cards, cls="disp-grid") if cards
-             else P("No rooms match.", cls="muted"),
-             hint="Open one on the screen by the room. It shows the check-in code, and never who booked it."
-             + (" Showing the first 60: search to narrow it down." if len(rooms) > 60 else "")),
-        subtitle="The check-in code screen for each room.", active="/resources", user=current_user(session))
-
-
 @rt("/resources")
 def get(session, msg: str = "", kind: str = "info", rtype: str = "", q: str = "", status: str = "",
         unused: str = ""):
-    # Students find rooms on Book a room. Staff get the room displays;
-    # admins get every room, grouped by building like Block a resource.
-    if not is_staff(session):
-        return RedirectResponse("/book?view=list" + (f"&rtype={quote_plus(rtype)}" if rtype else ""), status_code=303)
+    # Students and staff find rooms on Book a room; admins get every room,
+    # grouped by building like Block a resource, with each room's door screen.
     if not is_admin(session):
-        return _staff_displays(session, q.strip()[:60])
+        return RedirectResponse("/book?view=list" + (f"&rtype={quote_plus(rtype)}" if rtype else ""), status_code=303)
     user = current_user(session)
     got = _together(rooms=lambda: list_resources(), usage=_room_usage)
     usage, every = got["usage"], got["rooms"]
@@ -1492,6 +1468,8 @@ def get(session, msg: str = "", kind: str = "info", rtype: str = "", q: str = ""
                 Div(f"{rate:g}% used", cls="rc-meta") if n else Div("unused", cls="rc-meta rm-unused")),
             _active_switch(r, "/resources"),
             Div(_info_button(r, label="Info"),
+                A("Display", href=f'/resources/{r["resource_id"]}/display', target="_blank", cls="btn btn-ghost btn-sm",
+                  title="Open the check-in code screen for the screen by this room (new tab)"),
                 A("Edit", href=f'/resources/{r["resource_id"]}/edit', cls="btn btn-ghost btn-sm"), cls="rm-acts"),
             cls="rm-row" + ("" if r["is_active"] else " off"), data_type=r["resource_type"],
             data_unused="1" if r["is_active"] and not n else "", data_off="" if r["is_active"] else "1",
@@ -1958,7 +1936,8 @@ def _day_label(d):
 def _booking_cell(b, now_badge=False):
     """The room, where it is, and the purpose underneath (when there is one)."""
     return Td(Div(b["resource_name"], Span("Now", cls="badge now") if now_badge else None, cls="cell-main"),
-              Div(f'{b["building"]} {b["room_code"]}'.strip(), cls="cell-sub"),
+              Div(f'{b["building"]} {b["room_code"]}'.strip(), cls="cell-sub")
+              if f'{b["building"]} {b["room_code"]}'.strip() != b["resource_name"] else None,
               Div(b["purpose"], cls="cell-sub cell-purpose") if b.get("purpose") else None)
 
 
@@ -2709,7 +2688,8 @@ def get(bid: int, session, back: str = "/bookings", msg: str = "", kind: str = "
     booking, err = _attendance_target(session, bid)
     err = err or _check_in_problem(booking)
     if err:
-        return go(back, err, "error")
+        # Too early is a note, not a mistake: say it in blue, not red.
+        return go(back, err, "info" if err.startswith("Check-in opens") else "error")
     if is_admin(session):
         msg = msg or "As an admin at the desk you can check someone in without the room code."
         kind = "info"
@@ -2729,7 +2709,9 @@ def get(bid: int, session, back: str = "/bookings", msg: str = "", kind: str = "
     deadline = f"{min(late, 1439) // 60:02d}:{min(late, 1439) % 60:02d}"
     enter = Card(f'{booking["resource_name"]} · {booking["start_time"]}–{booking["end_time"]}',
                  P("Enter the 4-digit code on the screen by ",
-                   Strong(f'{booking["resource_name"]} ({booking["building"]} {booking["room_code"]})'),
+                   Strong(booking["resource_name"] if f'{booking["building"]} {booking["room_code"]}'.strip()
+                          == booking["resource_name"]
+                          else f'{booking["resource_name"]} ({booking["building"]} {booking["room_code"]})'),
                    ". It changes every 20 seconds, so it shows you are really there.", cls="muted",
                    style="margin-bottom:8px"),
                  P(Strong(f"Check in by {deadline}"), f", or the room is released as a no-show.",
@@ -2949,9 +2931,9 @@ def _display_status(rid, now=None):
     elif current:
         now_text = f"In use until {end(current)}"
     elif later:
-        now_text = f'Free until {later[0]["start_time"]}: book it in Campus Booking'
+        now_text = f'Free until {later[0]["start_time"]}. Book it in Campus Booking.'
     else:
-        now_text = "Free for the rest of the day: book it in Campus Booking"
+        now_text = "Free for the rest of the day. Book it in Campus Booking."
     next_text = ", ".join(f'{s["start_time"]}–{end(s)}' for s in later[:3]) or "Nothing else today"
     return now_text, next_text
 
@@ -2978,7 +2960,8 @@ def get(rid: int, session):
                 Div(datetime.now().strftime("%A %d %B"), id="clock-date", cls="clock-date"), cls="clock"),
             Div(
                 Div(r["resource_name"], cls="room"),
-                Div(f'{r["building"]} {r["room_code"]}', cls="where"),
+                Div(f'{r["building"]} {r["room_code"]}', cls="where")
+                if f'{r["building"]} {r["room_code"]}'.strip() != r["resource_name"] else None,
                 Div("Check-in code", cls="label"),
                 Div(*[Span(ch) for ch in code], cls="code", id="code", aria_live="polite"),
                 Div(Div(cls="bar", id="bar", style=f"width:{left / checkin_codes.PERIOD * 100:.0f}%"), cls="track"),
@@ -3001,11 +2984,12 @@ font-family:'Plus Jakarta Sans',system-ui,sans-serif;display:flex;flex-direction
 .shapes{display:inline-flex;gap:5px}.shapes i{display:block;width:14px;height:14px}
 .shapes i:nth-child(1){border-radius:50%;background:#e63027}.shapes i:nth-child(2){border-radius:3px;background:#1f4bb8}
 .shapes i:nth-child(3){background:#f6b800;clip-path:polygon(50% 0,100% 100%,0 100%)}
-.panel{background:#f2ede3;color:#161616;border-radius:36px;padding:44px 56px;text-align:center;width:min(640px,100%)}
+.panel{background:#f2ede3;color:#161616;border-radius:36px;padding:44px 56px;text-align:center;width:min(max(640px,60vw),100%)}
 .room{font-size:40px;font-weight:800;letter-spacing:-1px}.where{color:#6b665c;font-size:18px;margin-top:2px}
 .label{margin-top:28px;font-size:14px;font-weight:700;text-transform:uppercase;letter-spacing:3px;color:#6b665c}
 .code{display:flex;justify-content:center;gap:14px;margin-top:12px}
-.code span{width:110px;height:140px;display:grid;place-items:center;font-size:96px;font-weight:800;border-radius:22px;
+.code span{width:clamp(110px,11vw,190px);height:clamp(140px,14vw,240px);display:grid;place-items:center;
+font-size:clamp(96px,10vw,170px);font-weight:800;border-radius:22px;
 background:#fbf8f2;box-shadow:inset 0 0 0 3px #161616;font-variant-numeric:tabular-nums}
 .code span:nth-child(1){background:#fbd9d4}.code span:nth-child(2){background:#d6def3}
 .code span:nth-child(3){background:#fdedb8}.code span:nth-child(4){background:#e4ded2}
@@ -5313,8 +5297,7 @@ def get(session):
                   "and you give the class size, which must fit the room."),
                Li("My bookings has a Mine / Everyone switch: Everyone shows who has a room, read only."),
                Li("Your calendar's Filters can show your department's rooms or all of campus, to look at only."),
-               Li("Room displays (under Bookings) opens the check-in code screen for any room, for the screen "
-                  "by its door."), cls="help-list"))
+               cls="help-list"))
     elif role == "admin":
         role_card = section("your-role", "For admins",
             Ul(Li("Admins do not book rooms. To keep a room free, use Block a resource: one room or several, once "
@@ -5323,6 +5306,8 @@ def get(session):
                   "their slot starts."),
                Li("Rooms: add, edit or close a room. Closing a room with bookings asks first, then cancels them "
                   "with the reason."),
+               Li("Each room's door screen (the changing check-in code) opens from Display on the Rooms page; "
+                  "open it once on the screen by the room."),
                Li("The activity log records everyone's actions, yours included; Security shows failed sign-ins "
                   "and wrong room codes."), cls="help-list"))
 

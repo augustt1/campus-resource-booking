@@ -18,7 +18,6 @@ NAV = [
     ("Bookings", "all", [
         ("/bookings", "My bookings", "all"),
         ("/waitlist", "Waitlist", "member"),
-        ("/resources", "Room displays", "staff"),
     ]),
     ("Manage", "admin", [
         ("/requests", "Requests", "admin"),
@@ -707,6 +706,8 @@ box-shadow:inset 0 0 0 1px #8a8478;}
 .mc-item.over{opacity:.5;}
 .mc-col.past{opacity:.55;}
 .mc-week .mc-item{flex-wrap:wrap;row-gap:0;}
+/* Week view: who it is (or your place in a queue) on its own line, never cut short. */
+.mc-week .mc-who{flex-basis:100%;max-width:none;margin-left:0;font-size:11px;white-space:normal;}
 .mc-week .mc-what{white-space:normal;overflow:visible;flex-basis:100%;line-height:1.25;font-size:12px;
 overflow-wrap:break-word;hyphens:auto;-webkit-hyphens:auto;}
 /* A narrower laptop window (seven columns of ~100px): a little more room per name so
@@ -2096,7 +2097,9 @@ def StatusBadge(status):
 
 
 def Cell(main, sub=""):
-    return Td(Div(main, cls="cell-main"), Div(sub, cls="cell-sub") if sub else None)
+    # A line that only repeats the name ("Humanities H0.52" under "Humanities H0.52") is left out.
+    same = isinstance(main, str) and isinstance(sub, str) and sub.strip() == main.strip()
+    return Td(Div(main, cls="cell-main"), Div(sub, cls="cell-sub") if sub and not same else None)
 
 
 def DataTable(headers, rows, empty_msg="No data to show yet."):
