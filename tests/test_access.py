@@ -1389,7 +1389,7 @@ def test_book_list_shows_free_until_and_hides_booked_rooms(client, sign_in_as, c
     assert "Free until 15:00" in page                                   # Snug Room's next booking
     assert "Busy Room" not in page.split("Left out")[0]                 # booked: hidden by default
     assert "Show booked rooms too" in page
-    results = page.split('class="bl-list"')[1]
+    results = page.split('class="rc-list bl-list rc"')[1]
     assert results.index("Snug Room") < results.index("Big Room")       # smallest that fits first
     assert "Book again:" in page and "/bookings/new?resource_id=2" in page     # rooms you book most
 
@@ -1404,7 +1404,7 @@ def test_book_list_suggests_other_times_when_nothing_is_free(client, sign_in_as,
     sign_in_as(STUDENT)
     monkeypatch.setattr(main, "booked_resource_ids", lambda *a, **kw: {1, 2, 3})
     page = client.get(f"/book?d={TOMORROW}&start=10:00&end=12:00").text
-    assert "Nothing free then" in page and "1 hr later" in page and "Same time tomorrow" in page
+    assert "Nothing free then" in page and "1 hour later" in page and "Same time tomorrow" in page
 
 
 def test_day_and_week_views_share_the_search(client, sign_in_as, campus, monkeypatch):
@@ -2803,3 +2803,23 @@ def test_least_booked_type_says_share_of_bookings():
 
 def test_reports_all_time_is_not_turned_into_30_days():
     assert main._report_days("0") == 0 and main._report_days("7") == 7 and main._report_days("5") == 30
+
+
+
+# ---------------- Find a room: the same search card as Rooms ----------------
+def test_find_a_room_uses_the_rooms_style_search(client, sign_in_as, campus):
+    sign_in_as(STUDENT)
+    page = client.get(f"/book?d={TOMORROW}&start=10:00&end=12:00&rtype=Study+Room").text
+    for words in (">When<", ">Rooms<", "Step-free only", "Show booked too", "All types", "1 hour", "2 hours",
+                  'placeholder="Any"', 'class="rc-building"'):
+        assert words in page
+    assert 'value="Study Room" checked' in page or 'checked value="Study Room"' in page or \
+        ('value="Study Room"' in page and "checked" in page.split('value="Study Room"')[1][:40])
+    assert "1 hr" not in page and "2 hrs" not in page and "Free all evening" not in page
+    assert 'class="badge confirmed">Free<' not in page.split("<main")[1].split("<script")[0]   # no badge per row
+
+
+def test_find_a_room_groups_free_rooms_by_building(client, sign_in_as, campus):
+    sign_in_as(STUDENT)
+    page = client.get(f"/book?d={TOMORROW}&start=10:00&end=12:00").text
+    assert "free of" in page and 'class="rc-bname"' in page

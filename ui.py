@@ -992,6 +992,29 @@ align-items:center;padding:9px 14px;border-top:1px solid var(--border);}
 .rm .rc-meta.rm-unused{color:#c8251d;font-weight:600;}
 .rm-acts{display:flex;gap:6px;justify-content:flex-end;}
 .rm-searchrow{display:flex;gap:8px;align-items:center;}
+/* Find a room: the same search card as Rooms, and rows like the Rooms list. */
+.room-search{display:grid;gap:20px;}
+.room-search .rf-section{gap:12px;}
+.book-when{display:grid;gap:12px;align-items:end;}
+.book-when.list{grid-template-columns:1.3fr 1fr 1fr .8fr auto;}
+.book-when.day{grid-template-columns:1.3fr .8fr auto;max-width:640px;}
+.book-when.week{grid-template-columns:1fr 2fr auto;max-width:820px;}
+.book-when .field{margin:0;}
+.book-when .book-actions{display:flex;gap:8px;margin:0;}
+.room-search .book-quick{margin-top:0;}
+.feat-chip input[type=radio]{position:absolute;opacity:0;width:1px;height:1px;margin:0;pointer-events:none;}
+.bk-toggle{white-space:nowrap;}
+.bk-row{display:grid;grid-template-columns:30px minmax(0,2.4fr) 70px minmax(0,1.3fr) auto;gap:12px;align-items:center;
+padding:9px 14px;border-top:1px solid var(--border);}
+.bk-row .rp-icon{width:30px;height:30px;font-size:14px;}
+.bk-row.busy{background:#f6f3ec;}
+.bk-row.busy .rc-name{color:var(--muted);}
+.bk-row.best{background:#fff6d6;}
+.bk-row .bm{margin-left:8px;}
+.bk-note{font-size:13px;color:var(--muted);}
+.bk-row>.badge{justify-self:start;white-space:nowrap;}
+.bk-approval{color:#8a5a00;font-weight:600;}
+.bl-list.rc{margin-top:0;}
 .rm-searchrow .rp-input{flex:1;min-width:0;}
 .rm-searchrow .chip{white-space:nowrap;}
 .rm-show{cursor:pointer;font:inherit;}
@@ -2949,6 +2972,10 @@ document.addEventListener('DOMContentLoaded', function () {
       e.value = hm(Math.min(mins(s.value) + Number(b.dataset.duration), 24 * 60));
       form.submit();
     });
+  });
+  // The type chips and the toggles search straight away, like the Rooms page.
+  form.querySelectorAll('.bk-auto').forEach(function (i) {
+    i.addEventListener('change', function () { form.submit(); });
   });
   // Week view: choosing a room shows its week straight away.
   var room = form.elements['rid'];

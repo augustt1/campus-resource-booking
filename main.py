@@ -4696,36 +4696,26 @@ def _room_select(rooms, rid):
 
 
 def _book_header(session, p, resources, week_rooms=()):
-    """Tabs for the three views and the search bar they share."""
+    """Tabs for the three views and the search card they share, laid out like
+    Rooms and Block a resource: When at the top, then one search box with
+    toggle chips beside it and the room-type chips under it."""
     view = p["view"]
     week = view == "week"
-    types = sorted({r["resource_type"] for r in resources})
-    buildings = sorted({r["building"] for r in resources if r["building"]})
+    timed = view == "list"
     tabs = Div(*[A(label, href=_book_url(p, view=v, limit=BOOK_PAGE_SIZE),
                    aria_current="true" if v == view else None) for v, label in BOOK_VIEWS.items()],
                cls="cal-toggle", role="group", aria_label="View")
-    timed = view == "list"
-    fields = [
+    when = [
         Field("d", value=p["d"], type="date", label="Week of" if week else "Date",
               min=date.today().isoformat() if timed else None),
         Field("start", value=p["start"], type="time", step=1800, label="From", data_future_on="d") if timed else None,
         Field("end", value=p["end"], type="time", step=1800, label="Until", data_after="start") if timed else None,
         _room_select(week_rooms, p["rid"]) if week else None,
         None if week else Field("people", value=str(p["people"] or ""), type="number", min=1, max=999,
-                                label="People", placeholder="any"),
-        SelectField("rtype", types, value=p["rtype"], blank="Any type", label="Type"),
-        SelectField("building", buildings, value=p["building"], blank="Any building", label="Building"),
-        Field("q", value=p["q"], type="search", label="Search", placeholder="Room, code or equipment"),
+                                label="People", placeholder="Any"),
+        Div(Button("Search", cls="btn btn-primary"), A("Clear", href=f"/book?view={view}", cls="btn btn-ghost"),
+            cls="book-actions"),
     ]
-    actions = Div(
-        Label(Input(type="checkbox", name="access", value="1", checked=bool(p["access"])), " Step-free access",
-              cls="rp-toggle"),
-        Label(Input(type="checkbox", name="taken", value="1", checked=bool(p["taken"])), " Show booked rooms too",
-              cls="rp-toggle") if timed else None,
-        Span(cls="spacer"),
-        Button("Search", cls="btn btn-primary"),
-        A("Clear", href=f"/book?view={view}", cls="btn btn-ghost"),
-        cls="book-actions")
     quick = Div(
         Span("Quick:", cls="bq-label"),
         *[Button(label, type="button", cls="chip", data_preset=key) for key, label in
@@ -4733,15 +4723,45 @@ def _book_header(session, p, resources, week_rooms=()):
         Span("For:", cls="bq-label"),
         *[Button(label, type="button", cls="chip", data_duration=str(mins),
                  aria_current="true" if minutes_between(p["start"], p["end"]) == mins else None)
-          for mins, label in ((30, "30 min"), (60, "1 hr"), (120, "2 hrs"), (180, "3 hrs"))],
+          for mins, label in ((30, "30 min"), (60, "1 hour"), (120, "2 hours"), (180, "3 hours"))],
         cls="book-quick") if timed else None
+
+    def toggle(name, label, on):
+        return Label(Input(type="checkbox", name=name, value="1", checked=bool(on), cls="bk-auto"), label,
+                     cls="feat-chip bk-toggle")
+    types_here = {r["resource_type"] for r in resources}
+    chips = [Label(Input(type="radio", name="rtype", value="", checked=not p["rtype"], cls="bk-auto"), "All types",
+                   cls="feat-chip")]
+    chips += [Label(Input(type="radio", name="rtype", value=t, checked=p["rtype"] == t, cls="bk-auto"), label,
+                    cls="feat-chip") for t, label in ROOM_TYPE_CHIPS if t in types_here]
     form = Form(
         Hidden(name="view", value=view),
-        Div(*[f for f in fields if f is not None], actions, cls=f"book-bar {view}"),
-        quick,
-        method="get", action="/book", cls="book-form", id="book-form",
+        Hidden(name="building", value=p["building"]) if p["building"] else None,
+        Div(Div(H4("When" if not week else "Which week"),
+                Span("Add how many people to see the best fit first", cls="muted") if timed else None,
+                cls="rf-head"),
+            Div(*[f for f in when if f is not None], cls=f"book-when {view}"),
+            quick, cls="rf-section"),
+        Div(Div(H4("Rooms"), Span(cls="bk-count muted"), cls="rf-head"),
+            Div(Input(type="search", name="q", id="q", value=p["q"], cls="rp-input",
+                      placeholder="Search rooms, buildings, codes or equipment…", aria_label="Search rooms"),
+                toggle("access", "Step-free only", p["access"]),
+                toggle("taken", "Show booked too", p["taken"]) if timed else None,
+                cls="rm-searchrow"),
+            Div(*chips, cls="feat-chips", role="radiogroup", aria_label="Room type"),
+            cls="rf-section"),
+        method="get", action="/book", cls="book-form room-search", id="book-form",
     )
     return [tabs, Div(form, cls="card book-card")]
+
+
+def _by_building(items, key=lambda x: x):
+    """[(building, [items])] keeping the order the items came in, so the
+    building with the best match comes first."""
+    groups = {}
+    for it in items:
+        groups.setdefault(key(it)["building"] or "Other", []).append(it)
+    return list(groups.items())
 
 
 def _book_again(user, resources):
@@ -4807,7 +4827,8 @@ def _book_list(session, p, msg="", kind="info"):
         else:
             nxt = min((s["start_time"] for s in slots.get(rid, []) if s["start_time"] >= p["end"]), default=None)
             closes = None if rule.always_open else f"{rule.close_hour:02d}:00"
-            free.append((r, f"Free until {nxt}" if nxt else (f"Free until {closes}" if closes else "Free all evening")))
+            free.append((r, f"Free until {nxt}" if nxt else (f"Free until {closes}" if closes
+                                                             else "Free for the rest of the day")))
     if p["people"]:
         # A group size was given: the smallest room that fits comes first.
         order = {r["resource_id"]: i for i, r in
@@ -4837,26 +4858,38 @@ def _book_list(session, p, msg="", kind="info"):
                          f'&back=/waitlist')
         else:
             act = None
-        where = " · ".join(x for x in (r["building"], r.get("floor"), r["room_code"]) if x)
+        name = r["resource_name"]
+        code = r["room_code"] if r["room_code"] and r["room_code"] not in name else ""
+        meta = " · ".join(x for x in (code, r.get("floor"), r["resource_type"], rule.hours_text) if x) \
+            + (" · staff only" if rule.staff_only else "")
+        if is_free:
+            status = Div(note, cls="bk-note")
+        else:
+            status = Span(f"{state} {note}".strip(), cls="badge " + ("cancelled" if state == "Booked" else "completed"))
         return Div(
             _room_icon(r),
-            Div(Div(r["resource_name"], Span("Best match", cls="badge confirmed bm") if best else None, cls="bl-name"),
-                Div(where, cls="bl-meta"),
-                Div(f'{r["resource_type"]} · {r["capacity"]} {"person" if r["capacity"] == 1 else "people"}'
-                    f' · {rule.hours_text}' + (" · staff only" if rule.staff_only else ""), cls="bl-meta"),
-                Div(f'{r["department"]} · needs admin approval', cls="rp-rule approval") if needs else None,
-                cls="bl-text"),
-            Div(Span(state if not is_free else "Free", cls="badge " + ("confirmed" if is_free else "cancelled"
-                                                                       if state == "Booked" else "completed")),
-                Div(note, cls="bl-note") if note else None, cls="bl-state"),
-            Div(act, _info_button(r, label="Info"), cls="row-actions bl-act"),
-            cls="bl-row" + (" best" if best else "") + ("" if is_free else " busy"))
+            Div(Div(name, Span("Best match", cls="badge confirmed bm") if best else None, cls="rc-name"),
+                Div(meta, cls="rc-meta"),
+                Div(f'Needs approval · {r["department"]}', cls="rc-meta bk-approval") if needs else None),
+            Span(f'{r["capacity"]} seat{"s" if r["capacity"] != 1 else ""}', cls="rm-seats"),
+            status,
+            Div(_info_button(r, label="Info"), act, cls="rm-acts"),
+            cls="bk-row" + (" best" if best else "") + ("" if is_free else " busy"))
 
-    rows = [row(r, "Free", note, True, best=(i == 0 and bool(p["people"]))) for i, (r, note) in enumerate(free)]
+    ordered = [(r, "Free", note, True, i == 0 and bool(p["people"])) for i, (r, note) in enumerate(free)]
     if p["taken"]:
-        rows += [row(r, state, note, False) for r, state, note in busy]
-    total = len(rows)
-    shown = rows[:p["limit"]]
+        ordered += [(r, state, note, False, False) for r, state, note in busy]
+    in_building = {}
+    for r in rooms:
+        in_building[r["building"] or "Other"] = in_building.get(r["building"] or "Other", 0) + 1
+    groups = []
+    for i, (building, items) in enumerate(_by_building(ordered, key=lambda x: x[0])):
+        n_free = sum(1 for x in items if x[3])
+        groups.append(Details(
+            Summary(Span(building, cls="rc-bname"),
+                    Span(f"{n_free} free of {in_building.get(building, n_free)}", cls="rc-bcount"), cls="rc-bhead"),
+            Div(*[row(*x) for x in items], cls="rc-rows"),
+            cls="rc-building", open=i < 2 or len(ordered) <= 12))
     when = f'{_pretty_date(p["d"], "%A %d %B")}, {p["start"]}–{p["end"]}'
     summary = (f"{len(free)} free" + (f" · {need_ok} need approval" if need_ok else "")
                + (f" · for {n} {'person' if n == 1 else 'people'}" if p["people"] else ""))
@@ -4867,7 +4900,7 @@ def _book_list(session, p, msg="", kind="info"):
             s, e = minutes_between("00:00", p["start"]) + h * 60, minutes_between("00:00", p["end"]) + h * 60
             if e > 24 * 60:
                 return None
-            return A(f"{h} hr later", cls="chip",
+            return A(f'{h} hour{"s" if h != 1 else ""} later', cls="chip",
                      href=_book_url(p, start=f"{s // 60:02d}:{s % 60:02d}", end=f"{e // 60:02d}:{e % 60:02d}"))
         tomorrow = (parse_date(p["d"]) + timedelta(days=1)).isoformat()
         suggestions = Div(Span("Nothing free then. Try:", cls="bq-label"), later(1), later(2),
@@ -4875,13 +4908,12 @@ def _book_list(session, p, msg="", kind="info"):
     blocks.append(Card(
         f"{summary} · {when}",
         suggestions,
-        Div(*shown, cls="bl-list") if shown else P("No rooms match. Try fewer filters.", cls="muted"),
-        _show_more(p, total, len(shown)),
+        Div(*groups, cls="rc-list bl-list rc") if groups else P("No rooms match. Try fewer filters.", cls="muted"),
         P(f"Left out: {why}." + ("" if p["taken"] else " "),
           A("Show booked rooms too", href=_book_url(p, taken="1")) if not p["taken"] and left_out["already booked"]
           else None, cls="cal-more") if why else None,
         hint=("Smallest room that fits first; your own department's before others" if p["people"]
-              else "Add how many people to see the best fit first")))
+              else "Grouped by building")))
     return _book_page(session, user, *blocks)
 
 
@@ -4931,7 +4963,7 @@ def _day_bar(slots, rule, staff, uid, d):
         segs.append(I(cls="dnow", style=f"left:{pct(now.hour * 60 + now.minute):.2f}%"))
     used = sum(min(_mins_of(s["end_time"], end=True), hi) - max(_mins_of(s["start_time"]), lo) for s in slots)
     left = round(max(span - used, 0) / 30) / 2          # to the half hour
-    text = (" · ".join(words) + f" · {left:g} hrs free") if slots else (
+    text = (" · ".join(words) + f' · {left:g} hour{"s" if left != 1 else ""} free') if slots else (
         "Free all day" if rule.always_open else f"Free {rule.hours_text}")
     return Div(Div(Span(_hm(lo)), Div(*segs, cls="dbar", role="img", aria_label=text),
                    Span("24:00" if hi >= 1440 else _hm(hi)), cls="dbar-wrap"),
