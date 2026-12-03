@@ -2734,3 +2734,42 @@ def test_edit_room_page_moves_display_to_the_top(client, room_form, monkeypatch)
     assert "Save changes" in page and "Delete this room" in page and "Remove this room" not in page
     assert page.index("Open check-in display") < page.index("What it is")
     assert "Changes show straight away in Find a room and Room info." in page
+
+
+# ---------------- Activity log: grouped blocks, plain names, view chips ----------------
+def test_activity_groups_a_block_series_into_one_row(client, sign_in_as, monkeypatch):
+    sign_in_as(ADMIN)
+    days = ["Tue 09 Feb", "Mon 08 Feb", "Wed 10 Feb"]
+    monkeypatch.setattr(main, "list_activity", lambda **kw: [
+        _log_entry(at="2026-12-02 23:38", action="block.created", resource_id=3,
+                   details=f"Lab 1 · {d} 00:00–24:00 · Maintenance") for d in days] + [
+        _log_entry(at="2026-12-02 23:30", action="block.created", details="Lab 2 · Fri 12 Feb 09:00–11:00 · Exam")])
+    page = client.get("/activity?view=all").text
+    assert "Lab 1 · 3 days, Mon 08 Feb to Wed 10 Feb, 00:00–24:00 · Maintenance" in page
+    assert "show days" in page and page.count(">Blocked<") == 2           # the series, and the one-off
+    assert "Lab 2 · Fri 12 Feb 09:00–11:00 · Exam" in page
+
+
+def test_activity_names_who_did_it_plainly(client, sign_in_as, monkeypatch):
+    sign_in_as(ADMIN)
+    monkeypatch.setattr(main, "list_activity", lambda **kw: [
+        _log_entry(action="signin.failed", actor="System", actor_role="automatic", actor_id=None,
+                   details="Wrong email or password for stu…@example.com"),
+        _log_entry(action="booking.no_show", actor="System", actor_role="automatic", actor_id=None),
+        _log_entry(action="resource.updated", details="Camera Kit 1 (inactive)"),
+        _log_entry(action="resource.updated", details="Camera Kit 1 (active)"),
+        _log_entry(action="resource.updated", details="Camera Kit 1 (Specialist Equipment, active)")])
+    page = client.get("/activity?view=all").text
+    assert "Unknown person" in page and "Not signed in" in page and "System" in page and "🕒" not in page
+    assert "Room switched off" in page and "Camera Kit 1: can&#x27;t be booked" in page.replace("'", "&#x27;")
+    assert "Room switched on" in page and "Camera Kit 1: can be booked again" in page
+    assert "Camera Kit 1 (Specialist Equipment, active)" in page          # a form edit keeps its own words
+
+
+def test_activity_views_are_chips(client, sign_in_as, monkeypatch):
+    sign_in_as(ADMIN)
+    monkeypatch.setattr(main, "list_activity", lambda **kw: [])
+    page = client.get("/activity?view=block&q=lab").text
+    assert 'class="log-views"' in page and 'value="block" name="view"' in page
+    assert 'href="/activity?view=security&amp;q=lab"' in page or 'href="/activity?view=security&q=lab"' in page
+    assert "Showing 0 · click a booking to open it" in page and "so far" not in page

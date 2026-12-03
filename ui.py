@@ -829,12 +829,20 @@ color:var(--muted);text-decoration:underline;}
 .offer-left{font-variant-numeric:tabular-nums;font-weight:800;}
 .offer-gone{font-weight:700;}
 .wl-odds{font-size:12px;color:var(--muted);margin-top:3px;}
-.book-bar.activity{grid-template-columns:minmax(0,1.2fr) minmax(0,2fr) minmax(0,1fr) minmax(0,1fr) auto;}
+.book-bar.activity{grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1fr) auto;}
+.log-views{display:flex;flex-wrap:wrap;gap:6px;margin-top:14px;}
+.book-quick .spacer{flex:1;}
+.log-days{display:inline;margin-left:6px;}
+.log-days>summary{display:inline;cursor:pointer;list-style:none;font-size:12px;font-weight:600;color:var(--muted);}
+.log-days>summary::-webkit-details-marker{display:none;}
+.log-days>summary::before{content:"▸ ";}
+.log-days[open]>summary::before{content:"▾ ";}
+.log-days>summary:hover{color:var(--dark);text-decoration:underline;text-underline-offset:3px;}
+.log-days[open]>div{margin-top:4px;}
 .book-bar.activity .field:has(input[type=search]){grid-column:auto;}
 .book-bar.activity .book-actions{grid-column:auto;}
 @media(max-width:900px){.book-bar.activity{grid-template-columns:1fr 1fr;}}
 .badge.security{background:#fbd9d4;color:#97180f;}
-tr.security-row td:first-child{box-shadow:inset 3px 0 0 #e2342b;}
 .person-link{text-decoration:none;}.person-link:hover{text-decoration:underline;}
 .auto-actor{white-space:nowrap;}
 .before-after{font-size:14px;padding:8px 12px;border-radius:12px;background:rgba(255,255,255,.6);}

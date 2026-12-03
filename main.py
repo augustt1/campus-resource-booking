@@ -16,6 +16,7 @@
 #             keeps it free of bookings but is not counted as demand.
 # ------------------------------------------------------------
 import json
+import re
 import logging
 import os
 import threading
@@ -3719,6 +3720,70 @@ def _action_tone(action):
     return "completed"
 
 
+def _actor_words(a):
+    """Who did it, for entries nobody signed in did: failed sign-ins come from
+    an unknown person; everything else (no-shows, expiries) from the system."""
+    if a.get("actor_id"):
+        return a["actor"], (a.get("actor_role") or "").title()
+    if a["action"].startswith("signin."):
+        return "Unknown person", "Not signed in"
+    return "System", "Automatic"
+
+
+_SWITCHED = re.compile(r"^(?P<name>.*) \((?:(?P<type>[^,()]+), )?(?P<state>active|inactive)\)(?P<rest>.*)$")
+
+
+def _activity_words(a):
+    """(what, tone, details) as the log shows them. A room switched on or off says so plainly."""
+    what, tone, details = _action_name(a["action"]), _action_tone(a["action"]), a["details"] or "—"
+    m = _SWITCHED.match(a["details"] or "") if a["action"] == "resource.updated" else None
+    if m and not m.group("type"):
+        on = m.group("state") == "active"
+        what, tone = ("Room switched on", "confirmed") if on else ("Room switched off", "cancelled")
+        details = f'{m.group("name")}: ' + ("can be booked again" if on else "can't be booked") + m.group("rest")
+    return what, tone, details
+
+
+def _block_day(text, logged):
+    """'Mon 08 Feb' in a block entry, as a date near the day it was logged."""
+    try:
+        d = datetime.strptime(f"{text} {logged.year}", "%a %d %b %Y").date()
+    except ValueError:
+        return None
+    return d.replace(year=d.year + 1) if d < logged - timedelta(days=1) else d
+
+
+def _group_blocks(entries):
+    """One block over many days is logged once per day. Show it as one entry
+    with its days, the way Blocked times shows a series."""
+    out, i = [], 0
+    while i < len(entries):
+        a = entries[i]
+        parts = (a["details"] or "").split(" · ")
+        if a["action"] != "block.created" or len(parts) < 3 or len(parts[1]) < 11:
+            out.append(a); i += 1
+            continue
+        key = (a["actor_id"], a["at"][:16], parts[0], parts[1][11:], " · ".join(parts[2:]))
+        same = [a]
+        while i + len(same) < len(entries):
+            b = entries[i + len(same)]
+            p = (b["details"] or "").split(" · ")
+            if b["action"] != "block.created" or len(p) < 3 or \
+                    (b["actor_id"], b["at"][:16], p[0], p[1][11:], " · ".join(p[2:])) != key:
+                break
+            same.append(b)
+        i += len(same)
+        if len(same) == 1:
+            out.append(a)
+            continue
+        logged = datetime.strptime(a["at"][:10], "%Y-%m-%d").date()
+        days = sorted(((_block_day(x["details"].split(" · ")[1][:10], logged), x["details"].split(" · ")[1][:10])
+                       for x in same), key=lambda d: (d[0] is None, d[0]))
+        out.append({**a, "days": [t for _, t in days],
+                    "details": f'{key[2]} · {len(same)} days, {days[0][1]} to {days[-1][1]}, {key[3]} · {key[4]}'})
+    return out
+
+
 def _activity_query(view, q, person, frm, to):
     view = view if view in ACTIVITY_VIEWS else "important"
     return view, {**ACTIVITY_VIEWS[view][1], "search": q, "actor_id": person or None,
@@ -3750,20 +3815,24 @@ def get(session, view: str = "important", q: str = "", person: str = "", frm: st
     who_name = next((a["actor"] for a in entries if a["actor_id"] == person), "this person") if person else ""
 
     def row(a):
-        auto = not a["actor_id"]
-        tone = _action_tone(a["action"])
-        who = (Td(Span("🕒", aria_hidden="true"), " Automatic", cls="cell-sub auto-actor") if auto else
+        what, tone, details = _activity_words(a)
+        name, role = _actor_words(a)
+        who = (Td(Div(name, cls="cell-main muted"), Div(role, cls="cell-sub"), cls="auto-actor")
+               if not a["actor_id"] else
                Td(A(a["actor"], href=_activity_url(**{**here, "person": a["actor_id"]}), cls="cell-main person-link",
                     title=f'Only {a["actor"]}'),
-                  Div((a["actor_role"] or "").title(), cls="cell-sub")))
+                  Div(role, cls="cell-sub")))
+        if a.get("days"):
+            details = Div(details, Details(Summary("show days", cls="log-days-open"),
+                                           Div(", ".join(a["days"]), cls="cell-sub"), cls="log-days"))
         extra = (dict(cls="row-link" + (" security-row" if tone == "security" else ""), tabindex="0",
                       data_panel=f'/bookings/{a["booking_id"]}/panel?back=/activity', title="Open the booking")
                  if a.get("booking_id") else dict(cls="security-row" if tone == "security" else None))
         return Tr(Td(a["at"][11:], style="white-space:nowrap;font-variant-numeric:tabular-nums"), who,
-                  Td(Span(_action_name(a["action"]), cls=f"badge {tone}")), Td(a["details"] or "—"), **extra)
+                  Td(Span(what, cls=f"badge {tone}")), Td(details), **extra)
 
     rows, last = [], None
-    for a in entries:
+    for a in _group_blocks(entries):
         day = a["at"][:10]
         if day != last:
             rows.append(Tr(Td(_day_label(day) if _day_label(day) in ("Today", "Yesterday")
@@ -3775,15 +3844,18 @@ def get(session, view: str = "important", q: str = "", person: str = "", frm: st
     quick = [("Today", today, today), ("Last 7 days", today - timedelta(days=6), today),
              ("Last 30 days", today - timedelta(days=29), today)]
     bar = Form(
-        Div(SelectField("view", [(k, v[0]) for k, v in ACTIVITY_VIEWS.items()], value=view, label="Show"),
-            Field("q", value=q, type="search", label="Search", placeholder="A name, room or detail"),
+        Div(Field("q", value=q, type="search", label="Search", placeholder="A name, room or detail"),
             Field("frm", value=frm, type="date", label="From"),
             Field("to", value=to, type="date", label="To"),
+            Hidden(name="view", value=view),
             Hidden(name="person", value=person) if person else None,
             Div(Button("Filter", cls="btn btn-primary"),
                 A("Clear", href="/activity", cls="btn btn-ghost") if (q or person or frm or to or view != "important")
                 else None, cls="book-actions", style="margin:0"),
             cls="book-bar activity"),
+        Div(*[A(label, href=_activity_url(**{**here, "view": k}), cls="chip",
+                aria_current="true" if k == view else None) for k, (label, _) in ACTIVITY_VIEWS.items()],
+            cls="log-views", role="group", aria_label="Show"),
         Div(Span("Quick:", cls="bq-label"),
             *[A(label, href=_activity_url(**{**here, "frm": a.isoformat(), "to": b.isoformat()}), cls="chip",
                 aria_current="true" if (frm, to) == (a.isoformat(), b.isoformat()) else None) for label, a, b in quick],
@@ -3812,7 +3884,7 @@ def get(session, view: str = "important", q: str = "", person: str = "", frm: st
                        empty_msg="Nothing matches. Try another view or dates."),
              A(f"Show {ACTIVITY_PAGE} more", href=_activity_url(**here, limit=size + ACTIVITY_PAGE), cls="rp-more",
                style="display:block;width:auto;text-align:center;text-decoration:none;margin:12px 16px") if more else None,
-             hint=f"Showing {len(entries)}" + (" so far" if more else "") + " · click a booking row to open it",
+             hint=f"Showing {len(entries)} · click a booking to open it",
              flush=True),
         P(f"Kept for {KEEP_ACTIVITY_DAYS // 365} year; sign-ins for {KEEP_SIGNINS_DAYS} days. Older entries are "
           "deleted automatically.", cls="cal-more"),
@@ -3834,8 +3906,9 @@ def get(session, view: str = "important", q: str = "", person: str = "", frm: st
     w = csv.writer(out)
     w.writerow(["When (UK time)", "Who", "Role", "What", "Details", "Booking"])
     for a in entries:
-        w.writerow([a["at"], a["actor"] if a["actor_id"] else "Automatic", a["actor_role"],
-                    _action_name(a["action"]), a["details"] or "", a.get("booking_id") or ""])
+        what, _, details = _activity_words(a)
+        name, role = _actor_words(a)
+        w.writerow([a["at"], name, role, what, details if details != "—" else "", a.get("booking_id") or ""])
     log_activity(current_user(session)["user_id"], "report.exported",
                  f'Activity log ({ACTIVITY_VIEWS[view][0]}): {len(entries)} entries')
     return Response(out.getvalue(), media_type="text/csv",
@@ -4448,7 +4521,7 @@ def _calendar_detail(b, user, staff, admin, back):
     if not (parts["private"] or parts["blocked"]):
         rows = rows + [("Status", _status_badge(b))]      # (the side panel shows it as a badge instead)
     return Template(
-        Div(Span(cls="cd-swatch", style=f'background:{parts["swatch"]}'),
+        Div(
             Div(H3(b["resource_name"]),
                 Div(f'{_pretty_date(b["booking_date"], "%A %d %B")} · {b["start_time"]}–{b["end_time"]}',
                     cls="cd-when")),
@@ -4476,7 +4549,7 @@ def _booking_panel(b, session, back):
            Span("Booked", cls="badge completed") if parts["private"] else _status_badge(b))
     where = " · ".join(x for x in (b["building"], r.get("floor"), b["room_code"]) if x)
     return Div(
-        Div(Span(cls="ri-swatch", style=f'background:{parts["swatch"]}'),
+        Div(
             Div(H2(b["resource_name"]),
                 Div(f'{_pretty_date(b["booking_date"], "%A %d %B")} · {b["start_time"]}–{b["end_time"]}',
                     cls="ri-where")),
