@@ -38,7 +38,7 @@ SHARED = ("Library and Learning Resources", "Central Teaching Spaces")
 
 # Sign-in accounts for senior staff (made-up people). (email, first, last, staff number, department)
 SENIOR_LOGINS = [
-    ("senior@example.com", "Priya", "Raman", "S1000102", "Computer Science"),
+    ("senior@warwick.ac.uk", "Priya", "Raman", "S1000102", "Computer Science"),
     ("senior.media@example.com", "Marcus", "Hale", "S1000103", "Media and Communication"),
 ]
 # Data-only staff from db/demo_data.py who are their department's senior staff.

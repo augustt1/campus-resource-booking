@@ -262,7 +262,7 @@ Created by `db/seed.py` (the senior staff by `db/demo_day.py`). All use the
 |---------------------------|---------------------------------------------------|
 | student@example.com       | Student                                           |
 | staff@example.com         | Staff                                             |
-| senior@example.com        | Senior staff, Computer Science (labs, VR headsets) |
+| senior@warwick.ac.uk      | Senior staff, Computer Science (labs, VR headsets) |
 | senior.media@example.com  | Senior staff, Media and Communication (camera, podcast and projector kits) |
 | admin@example.com         | Admin                                             |
 
