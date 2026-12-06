@@ -10,15 +10,16 @@ ADMIN_LABELS = {"/book": "Find a room", "/bookings": "All bookings"}
 IDLE_SECONDS = 300   # how long a page waits without use before going back to sign-in (main sets it)
 
 # The menu bar. A tuple (path, label, who) is a link; (label, who, [links])
-# is a drop-down. who: "all", "admin" or "member" (everyone except admins,
-# who block resources rather than book them).
+# is a drop-down. who: "all", "admin", "member" (everyone except admins,
+# who block resources rather than book them) or "senior" (senior staff, who
+# decide requests for their department's rooms).
 NAV = [
     ("/", "Dashboard", "all"),
     ("/book", "Book a room", "all"),
     ("Bookings", "all", [
         ("/bookings", "My bookings", "all"),
         ("/waitlist", "Waitlist", "member"),
-        ("/requests", "Requests", "staff"),
+        ("/requests", "Requests", "senior"),
     ]),
     ("Manage", "admin", [
         ("/requests", "Requests", "admin"),
@@ -64,9 +65,10 @@ NAV_INFO = lambda user: {}
 PAGE_TOP = lambda user, active: []
 
 
-def _may_see(who, role):
+def _may_see(who, user):
+    role = user["role"]
     return (who == "all" or (who == "admin" and role == "admin") or (who == "member" and role != "admin")
-            or (who == "staff" and role == "staff"))
+            or (who == "senior" and role == "staff" and bool(user.get("senior"))))
 
 
 def NavBar(user, active):
@@ -88,8 +90,8 @@ def NavBar(user, active):
     for entry in NAV:
         if isinstance(entry[2], list):
             label, who, links = entry
-            links = [l for l in links if _may_see(l[2], role)]
-            if not _may_see(who, role) or not links:
+            links = [l for l in links if _may_see(l[2], user)]
+            if not _may_see(who, user) or not links:
                 continue
             if len(links) == 1:
                 # A drop-down with one item is just a link (admins: Bookings -> All bookings).
@@ -109,7 +111,7 @@ def NavBar(user, active):
                 cls="nav-group"))
         else:
             path, label, who = entry
-            if _may_see(who, role):
+            if _may_see(who, user):
                 label = ADMIN_LABELS.get(path, label) if role == "admin" else label
                 items.append(A(_icon(NAV_ICONS[path], 17), label, href=path,
                                cls="nav-link active" if active == path else "nav-link"))
@@ -2261,7 +2263,7 @@ def DepartmentNotice():
     return Div(
         Strong("This will need admin approval"),
         Span("This resource belongs to another department. Say in Purpose why you need it; "
-             "an admin or a member of staff from that department will approve or decline the request."),
+             "an admin or senior staff from that department will approve or decline the request."),
         cls="alert warn overlap", id="dept-notice", role="status", hidden=True,
     )
 

@@ -49,6 +49,10 @@ create table if not exists profiles (
     course         text,                                 -- students only; null for staff
     created_at     timestamptz not null default now()
 );
+-- Senior staff look after their department's rooms and equipment: they
+-- approve or decline requests for them and see who is waiting for them.
+-- Only meaningful for staff; students and admins leave it false.
+alter table profiles add column if not exists is_senior boolean not null default false;
 
 
 -- ---------------- Resources ----------------

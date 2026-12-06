@@ -219,15 +219,28 @@ def admin_only(session, redirect_to="/"):
     return None
 
 
+def is_senior(session):
+    """Senior staff look after their department's rooms and equipment: they
+    decide requests for them and see who is waiting for them. Kept in the
+    session from sign-in; looked up once for a session that started before."""
+    user = session.get("user") or {}
+    if user.get("role") != "staff":
+        return False
+    if "senior" not in user:
+        profile = get_profile(user.get("user_id")) or {}
+        user = {**user, "senior": bool(profile.get("is_senior"))}
+        session["user"] = user
+    return bool(user["senior"])
+
+
 def can_decide(session, booking):
-    """Who may approve or decline a request: an admin, or a member of staff
-    when the room or equipment belongs to their own department (senior staff
-    look after their department's rooms, so admins need not handle every
-    request). Never their own request, and never a shared space, which has
-    no department to look after it."""
+    """Who may approve or decline a request: an admin, or a senior member of
+    staff when the room or equipment belongs to their own department (so
+    admins need not handle every request). Never their own request, and
+    never a shared space, which has no department to look after it."""
     if is_admin(session):
         return True
-    if _role(session) != "staff":
+    if not is_senior(session):
         return False
     dept = booking.get("resource_department")
     me = (session.get("user") or {}).get("user_id")
@@ -237,7 +250,7 @@ def can_decide(session, booking):
 
 def _my_requests_to_decide(session, pending):
     """The requests this person may decide: all of them for an admin, only
-    their department's rooms for staff."""
+    their department's rooms for senior staff, none for anyone else."""
     return pending if is_admin(session) else [b for b in pending if can_decide(session, b)]
 
 
@@ -357,6 +370,7 @@ def post(session, email: str = "", password: str = "", next: str = "/"):
         "email": email,
         "role": profile["role"],
         "department": profile["department"],
+        "senior": profile["role"] == "staff" and bool(profile.get("is_senior")),
     }
     session["seen"] = time.time()
     log_activity(profile["user_id"], "signin.ok", f'Signed in as {profile["role"]}')
@@ -815,8 +829,10 @@ def post(session, key: str = ""):
     return RedirectResponse("/", status_code=303)
 
 
-def _requests_card(pending):
-    """The requests waiting for a decision, with quick Approve and Decline."""
+def _requests_card(pending, hint="Soonest first"):
+    """The requests waiting for a decision, with quick Approve and Decline.
+    The same card for admins (every request) and senior staff (their
+    department's rooms and equipment)."""
     def act(b, to, label, style):
         return Form(Button(label, cls=f"btn {style} btn-sm"), method="post", style="display:inline",
                     action=f'/bookings/{b["booking_id"]}/status?to={to}&back=/')
@@ -839,11 +855,12 @@ def _requests_card(pending):
                               cls="row-actions", style="flex-wrap:nowrap"))))
     more = len(pending) - len(rows)
     return Card(f"Waiting for your decision · {len(pending)}",
-                DataTable(["Booking", "Requested by", "Why it needs approval", ""], rows),
+                DataTable(["Booking", "Requested by", "Why it needs approval", ""], rows,
+                          empty_msg="Nothing waiting. Requests for your department's rooms appear here."),
                 P(A(f"See all {len(pending)} on Requests →" if more > 0 else "Open Requests →", href="/requests",
                     cls="arrow-link"),
                   cls="cal-more", style="padding:0 16px 14px"),
-                hint="Soonest first", flush=True)
+                hint=hint, flush=True)
 
 
 def _popular_now(session):
@@ -892,6 +909,11 @@ def get(req, session, msg: str = "", kind: str = "info", days: str = "", which: 
         _refresh_waitlist()
         blocks += _offer_banner(offers_for(user["user_id"]))     # a slot you were waiting for is free
         blocks.append(_my_calendar(session, cal))
+        if is_senior(session):
+            # Senior staff decide requests for their department's rooms, with
+            # the same card the admin has.
+            blocks.append(_requests_card(_my_requests_to_decide(session, list_pending()),
+                                         hint=f"{_department(session)} rooms and equipment · soonest first"))
         blocks.append(_popular_now(session))
         actions = [_hero_status(session), _new_action(session)]   # your next booking sits in the banner
     return Page(
@@ -2234,7 +2256,7 @@ def _nav_badges(user):
     if user.get("role") != "admin":
         n = len(_live_offers(user))
         out = {"/waitlist": n} if n else {}
-        if user.get("role") == "staff":
+        if user.get("role") == "staff" and user.get("senior"):
             try:
                 mine = _my_requests_to_decide({"user": user}, list_pending())
             except Exception:
@@ -2350,7 +2372,7 @@ def _slot_check(session, r, d, start, end, exclude_id=None, before=None, owner_r
         notice,
         Div(Strong("This will need admin approval"),
             Span(f' {r["resource_name"]} belongs to {r["department"]}. Say in Purpose why you need it; '
-                 "an admin or a member of staff from that department will approve or decline the request."),
+                 "an admin or senior staff from that department will approve or decline the request."),
             cls="alert warn overlap") if needs and not held else None,
         id="slot-check", data_request="1" if (held or needs) else "", cls="slot-check")
 
@@ -2922,7 +2944,7 @@ def post(bid: int, session, to: str = "cancelled", back: str = "/bookings", note
     set_booking_status(bid, to, note=reason if to == "declined" else None)
     log_activity(user["user_id"], {"declined": "request.declined", "cancelled": "booking.cancelled",
                                    "completed": "booking.completed", "no_show": "booking.no_show"}.get(to, "booking." + to),
-                 _what(booking, user["user_id"]) + ((" · by an admin" if is_admin(session) else " · by department staff")
+                 _what(booking, user["user_id"]) + ((" · by an admin" if is_admin(session) else " · by senior staff")
                     if booking["user_id"] != user["user_id"] else "")
                  + (f" · {reason}" if reason else ""), booking_id=bid)
     if to in ("cancelled", "completed", "no_show") and not was_request:
@@ -3416,6 +3438,58 @@ WAIT_OUTCOMES = {"claimed": ("You got the slot", "confirmed"), "expired": ("Expi
                  "left": ("You left the queue", "completed")}
 
 
+def _waitlist_overview(department=None):
+    """The admin's view of every queue: four figures, each slot with its
+    people in order, and the rooms most queued for. With a department, the
+    same view of that department's rooms only, for its senior staff, who
+    can look but not remove anyone (that stays with admins)."""
+    def remove(w):
+        return Details(Summary("Remove…", cls="btn btn-ghost btn-sm decline-open"),
+                       Form(Input(name="note", placeholder="Why (they will see it)", maxlength="160",
+                                  cls="rq-note", required=True),
+                            Button("Remove from the queue", cls="btn btn-danger btn-sm"),
+                            method="post", action=f'/waitlist/{w["wait_id"]}/remove', cls="rq-decline"),
+                       cls="rq-decline-wrap")
+    waits = all_waiting(department) if department else all_waiting()
+    slots = {}      # one block per slot, its people in queue order
+    for w in waits:
+        slots.setdefault((w["resource_id"], str(w["booking_date"]), w["start_time"], w["end_time"]), []).append(w)
+
+    def person(w):
+        offered = w["status"] == "offered"
+        return Div(Span(str(w["position"]), cls="wl-pos"),
+                   Div(Div(w["user_name"],
+                           Span(f'Offered until {w["offer_until"]}', cls="badge pending") if offered else None,
+                           cls="wl-name"),
+                       Div(w["purpose"], cls="cell-sub") if w["purpose"] else None),
+                   None if department else remove(w), cls="wl-person")
+
+    def slot(people):
+        people = sorted(people, key=lambda w: w["position"])
+        w = people[0]
+        n = len(people)
+        return Div(Div(Div(Span(w["resource_name"], cls="wl-room"),
+                           Span(f' · {w["building"]} {w["room_code"]} · {_day_label(w["booking_date"])} '
+                                f'{w["start_time"]}–{w["end_time"]}', cls="wl-when")),
+                       Span(f'{n} in queue', cls="wl-count"), cls="wl-slot-head"),
+                   *[person(x) for x in people], cls="wl-slot")
+    demand = waitlist_demand(limit=1000, department=department)
+    offered = sum(1 for w in waits if w["status"] == "offered")
+    return [
+        StatsRow(Stat("People waiting", len(waits), note=f"for {department} rooms" if department else "across every queue"),
+                 Stat("Slots", len(slots), note="with someone queuing"),
+                 Stat("Offered now", offered, note=f"{OFFER_MINUTES} minutes to claim"),
+                 Stat("Got a slot", sum(d["claimed"] for d in demand), note="from the queue, last 30 days")),
+        Card(f"Waiting for {department} rooms" if department else "Everyone waiting",
+             Div(*[slot(v) for v in slots.values()], cls="wl-slots") if slots
+             else P(f"Nobody is waiting for a {department} room right now." if department
+                    else "Nobody is waiting for anything right now.", cls="muted")),
+        Card("Most wanted, last 30 days",
+             HBarChart([(d["label"], d["value"], _got_slot(d["claimed"])) for d in demand[:10]])
+             if demand else P("No waitlist activity yet.", cls="muted"),
+             None if department else A("See unmet demand in Reports →", href="/reports#turned-away", cls="back-link"),
+             hint="How many people queued for each room, and how many got a slot"),
+    ]
 @rt("/waitlist")
 def get(session, msg: str = "", kind: str = "ok"):
     _refresh_waitlist()
@@ -3423,54 +3497,14 @@ def get(session, msg: str = "", kind: str = "ok"):
     admin = is_admin(session)
     blocks = [Alert(msg, kind)] if msg else []
     if admin:
-        def remove(w):
-            return Details(Summary("Remove…", cls="btn btn-ghost btn-sm decline-open"),
-                           Form(Input(name="note", placeholder="Why (they will see it)", maxlength="160",
-                                      cls="rq-note", required=True),
-                                Button("Remove from the queue", cls="btn btn-danger btn-sm"),
-                                method="post", action=f'/waitlist/{w["wait_id"]}/remove', cls="rq-decline"),
-                           cls="rq-decline-wrap")
-        waits = all_waiting()
-        slots = {}      # one block per slot, its people in queue order
-        for w in waits:
-            slots.setdefault((w["resource_id"], str(w["booking_date"]), w["start_time"], w["end_time"]), []).append(w)
-
-        def person(w):
-            offered = w["status"] == "offered"
-            return Div(Span(str(w["position"]), cls="wl-pos"),
-                       Div(Div(w["user_name"],
-                               Span(f'Offered until {w["offer_until"]}', cls="badge pending") if offered else None,
-                               cls="wl-name"),
-                           Div(w["purpose"], cls="cell-sub") if w["purpose"] else None),
-                       remove(w), cls="wl-person")
-
-        def slot(people):
-            people = sorted(people, key=lambda w: w["position"])
-            w = people[0]
-            n = len(people)
-            return Div(Div(Div(Span(w["resource_name"], cls="wl-room"),
-                               Span(f' · {w["building"]} {w["room_code"]} · {_day_label(w["booking_date"])} '
-                                    f'{w["start_time"]}–{w["end_time"]}', cls="wl-when")),
-                           Span(f'{n} in queue', cls="wl-count"), cls="wl-slot-head"),
-                       *[person(x) for x in people], cls="wl-slot")
-        demand = waitlist_demand(limit=1000)
-        offered = sum(1 for w in waits if w["status"] == "offered")
-        blocks += [
-            StatsRow(Stat("People waiting", len(waits), note="across every queue"),
-                     Stat("Slots", len(slots), note="with someone queuing"),
-                     Stat("Offered now", offered, note=f"{OFFER_MINUTES} minutes to claim"),
-                     Stat("Got a slot", sum(d["claimed"] for d in demand), note="from the queue, last 30 days")),
-            Card("Everyone waiting",
-                 Div(*[slot(v) for v in slots.values()], cls="wl-slots") if slots
-                 else P("Nobody is waiting for anything right now.", cls="muted")),
-            Card("Most wanted, last 30 days",
-                 HBarChart([(d["label"], d["value"], _got_slot(d["claimed"])) for d in demand[:10]])
-                 if demand else P("No waitlist activity yet.", cls="muted"),
-                 A("See unmet demand in Reports →", href="/reports#turned-away", cls="back-link"),
-                 hint="How many people queued for each room, and how many got a slot"),
-        ]
+        blocks += _waitlist_overview()
         return Page("Waitlist", *blocks, subtitle="People waiting for rooms that are already booked, and the rooms most in demand.",
                     active="/waitlist", user=user)
+    senior = is_senior(session)
+    if senior:
+        # Senior staff see who is queuing for their department's rooms, laid
+        # out like the admin's page (to look at only), then their own places.
+        blocks += _waitlist_overview(_department(session))
     mine = my_waitlist(user["user_id"])
     offers = [w for w in mine if w["status"] == "offered" and (w.get("seconds_left") or w["minutes_left"]) > 0]
     blocks += _offer_banner(offers)
@@ -3514,7 +3548,7 @@ def get(session, msg: str = "", kind: str = "ok"):
                   Cell(_day_label(w["booking_date"]), f'{w["start_time"]}–{w["end_time"]}'),
                   Td(outcome(w)))
                for w in past]
-    blocks.append(Card("Waiting for", DataTable(["Room", "Slot", "Where you are", ""], rows,
+    blocks.append(Card("Your own places" if senior else "Waiting for", DataTable(["Room", "Slot", "Where you are", ""], rows,
                                                 empty_msg=Span("You are not waiting for anything. When a room "
                                                                "you want is taken, choose Join waitlist on ",
                                                                A("Book a room", href="/book?taken=1"),
@@ -3523,7 +3557,9 @@ def get(session, msg: str = "", kind: str = "ok"):
     if history:
         blocks.append(Card("Earlier", DataTable(["Room", "Slot", "Outcome"], history), flush=True))
     return Page("Waitlist", *blocks,
-                subtitle=f"Queue for slots that are taken. If one frees up you get {OFFER_MINUTES} minutes to claim it.",
+                subtitle=(f"Who is queuing for {_department(session)} rooms, and your own places in any queue."
+                          if senior else
+                          f"Queue for slots that are taken. If one frees up you get {OFFER_MINUTES} minutes to claim it."),
                 active="/waitlist", user=user,
                 actions=[A("Find a free room instead", href="/book", cls="btn btn-ghost")])
 
@@ -3638,8 +3674,8 @@ def _decline_box(b, back):
 
 @rt("/requests")
 def get(session, reason: str = "", msg: str = "", kind: str = "info"):
-    if not is_staff(session):
-        return go("/", "Only an admin or department staff can do that.", "error")
+    if not (is_admin(session) or is_senior(session)):
+        return go("/", "Only an admin or senior staff can do that.", "error")
     _sweep_no_shows()
     reason = reason if reason in REQUEST_REASONS else ""
     back = "/requests" + (f"?reason={reason}" if reason else "")
@@ -3777,8 +3813,8 @@ def get(session, reason: str = "", msg: str = "", kind: str = "info"):
 
 @rt("/requests/approve-all")
 def post(session):
-    if not is_staff(session):
-        return go("/", "Only an admin or department staff can do that.", "error")
+    if not (is_admin(session) or is_senior(session)):
+        return go("/", "Only an admin or senior staff can do that.", "error")
     user = current_user(session)
     review = _request_review(_my_requests_to_decide(session, list_pending()))
     done = skipped = 0
@@ -5304,7 +5340,8 @@ def get(session):
     who = [
         ("That a room is booked at a time", "Everyone's", "Everyone's", "Everyone's"),
         ("Who booked it, and why", "Their own only", "Everyone's", "Everyone's"),
-        ("Requests waiting for approval", "Their own only", "Their own, and requests for their department's rooms", "Everyone's"),
+        ("Requests waiting for approval", "Their own only", "Their own; senior staff also see their department's rooms", "Everyone's"),
+        ("Who is waiting for a room", "Their own places only", "Their own; senior staff also see their department's rooms", "Everyone's"),
         ("Why a room is out of use", "Everyone's", "Everyone's", "Everyone's"),
         ("The screen by the room", "Free or in use, never who booked it", "The same", "The same"),
         ("Reports and the activity log", "No", "No", "Yes"),
@@ -5340,6 +5377,9 @@ def get(session):
                   "and you give the class size, which must fit the room."),
                Li("My bookings has a Mine / Everyone switch: Everyone shows who has a room, read only."),
                Li("Your calendar's Filters can show your department's rooms or all of campus, to look at only."),
+               Li("Senior staff look after their department's rooms and equipment: requests for them appear on "
+                  "the dashboard and on Requests, to approve or decline with a reason the person sees, and "
+                  "Waitlist shows who is queuing for them.") if is_senior(session) else None,
                cls="help-list"))
     elif role == "admin":
         role_card = section("your-role", "For admins",
@@ -5371,7 +5411,7 @@ def get(session):
                 Ul(Li("Holding two rooms at the same time, or booking a room that belongs to another department, "
                       "sends a request instead of booking straight away."),
                    Li("An admin decides requests. For a room or equipment that belongs to a department, "
-                      "a member of that department's staff can approve or decline the request too."),
+                      "senior staff in that department can approve or decline the request too."),
                    Li("Open to everyone: rooms owned by " + " and ".join(SHARED_DEPARTMENTS) + ". Other "
                       "departments' rooms need approval unless they are yours."),
                    Li("Say why in Purpose. A request does not hold the room until it is approved."),

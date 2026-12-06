@@ -15,7 +15,7 @@ sessions and group-work spaces). Built with Python, FastHTML and a Supabase
   | Book, change, cancel, check in/out of **own** bookings | ✓ | ✓ | |
   | See who booked a slot, today's schedule | | ✓ | ✓ |
   | Cancel or complete **anyone's** booking | | | ✓ |
-  | Approve or decline requests | | own department's rooms | ✓ |
+  | Approve or decline requests | | senior staff: own department's rooms | ✓ |
   | Add, edit or delete resources | | | ✓ |
   | Reports and analytics | | | ✓ |
   | Block a resource (maintenance, exams, events) | | | ✓ |
@@ -69,7 +69,7 @@ sessions and group-work spaces). Built with Python, FastHTML and a Supabase
 
   The booking form greys out resources that are closed at the chosen time or
   whose limit the slot would break.
-- **Requests that an admin (or the room's department staff) approves** — a booking becomes a request (it does
+- **Requests that an admin (or the room's senior department staff) approves** — a booking becomes a request (it does
   not reserve the slot) when the person already holds another resource at that
   time, or when the resource belongs to another department (e.g. a Business
   School student asking for a Computer Science AI lab). Library resources are
@@ -183,7 +183,8 @@ campus-resource-booking/
 ├── db/
 │   ├── schema.sql    # Tables, constraints and reference data
 │   ├── seed.py       # Demo accounts, resources and bookings
-│   └── demo_data.py  # Realistic made-up activity for a live demo
+│   ├── demo_data.py  # Realistic made-up activity for a live demo
+│   └── demo_day.py   # Tops that up the day before a demo, with senior staff
 ├── tests/
 │   ├── test_validation.py     # Input and password rules
 │   ├── test_access.py         # Sign-in and student/staff/admin permissions
@@ -222,6 +223,12 @@ campus-resource-booking/
    ```bash
    python db/demo_data.py
    ```
+   The day before a demo, top it up so every feature has something to show
+   (senior staff accounts, the next two weeks booked, requests waiting for
+   each department, waitlist queues). Add `--dry-run` to try it first:
+   ```bash
+   python db/demo_day.py
+   ```
 
 5. Run the application and open http://localhost:8080
    ```bash
@@ -248,13 +255,16 @@ pytest -v
 
 ## Demo accounts
 
-Created by `db/seed.py`. All use the `DEMO_PASSWORD` set in `.env`.
+Created by `db/seed.py` (the senior staff by `db/demo_day.py`). All use the
+`DEMO_PASSWORD` set in `.env`.
 
-| Email                 | Role    |
-|-----------------------|---------|
-| student@example.com   | Student |
-| staff@example.com     | Staff   |
-| admin@example.com     | Admin   |
+| Email                     | Role                                              |
+|---------------------------|---------------------------------------------------|
+| student@example.com       | Student                                           |
+| staff@example.com         | Staff                                             |
+| senior@example.com        | Senior staff, Computer Science (labs, VR headsets) |
+| senior.media@example.com  | Senior staff, Media and Communication (camera, podcast and projector kits) |
+| admin@example.com         | Admin                                             |
 
 ## Design notes
 

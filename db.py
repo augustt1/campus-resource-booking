@@ -146,7 +146,7 @@ def list_departments():
 def get_profile(user_id):
     return _run(
         """SELECT p.user_id::text AS user_id, p.university_id, p.first_name, p.last_name,
-                  p.role, p.course, d.name AS department
+                  p.role, p.course, p.is_senior, d.name AS department
            FROM profiles p LEFT JOIN departments d ON d.department_id = p.department_id
            WHERE p.user_id = %s""",
         (user_id,), fetch="one",
@@ -665,20 +665,26 @@ def offers_for(user_id):
                 ORDER BY w.offer_expires""", (user_id,), fetch="all")
 
 
-def waitlist_demand(days=30, limit=10):
-    """Which resources people queued for most: evidence of unmet demand."""
+_IN_DEPARTMENT = " AND r.department_id = (SELECT department_id FROM departments WHERE name = %s)"
+
+
+def waitlist_demand(days=30, limit=10, department=None):
+    """Which resources people queued for most: evidence of unmet demand.
+    With a department, only that department's rooms (for its senior staff)."""
     return _run("""SELECT r.resource_name AS label, COUNT(*) AS value,
                           COUNT(*) FILTER (WHERE w.status = 'claimed') AS claimed
                    FROM waitlist w JOIN resources r ON r.resource_id = w.resource_id
-                   WHERE w.created_at >= now() - make_interval(days => %s)
+                   WHERE w.created_at >= now() - make_interval(days => %s)""" + (_IN_DEPARTMENT if department else "") + """
                    GROUP BY r.resource_name ORDER BY value DESC, label LIMIT %s""",
-                (days, limit), fetch="all")
+                (days, department, limit) if department else (days, limit), fetch="all")
 
 
-def all_waiting():
-    """Every live place in every queue, for admins."""
-    return _run(_WAIT_SELECT + """ WHERE w.status IN ('waiting', 'offered')
-                ORDER BY w.booking_date, w.start_time, w.created_at""", fetch="all")
+def all_waiting(department=None):
+    """Every live place in every queue, for admins; with a department,
+    only the queues for that department's rooms (for its senior staff)."""
+    return _run(_WAIT_SELECT + " WHERE w.status IN ('waiting', 'offered')" + (_IN_DEPARTMENT if department else "")
+                + " ORDER BY w.booking_date, w.start_time, w.created_at",
+                (department,) if department else None, fetch="all")
 
 
 # ---------------- activity log ----------------

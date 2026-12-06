@@ -970,8 +970,8 @@ def test_admin_pages_are_admin_only(client, sign_in_as, who, path):
 
 def test_students_cannot_open_requests(client, sign_in_as):
     sign_in_as(STUDENT)
-    assert "Only an admin or department staff can do that." in where(client.get("/requests"))
-    assert "Only an admin or department staff can do that." in where(client.post("/requests/approve-all"))
+    assert "Only an admin or senior staff can do that." in where(client.get("/requests"))
+    assert "Only an admin or senior staff can do that." in where(client.post("/requests/approve-all"))
 
 
 def test_requests_page_explains_why_each_needs_approval(client, sign_in_as, monkeypatch):
@@ -3049,8 +3049,9 @@ def test_final_wording_has_no_old_phrases():
 
 
 
-# ---------------- staff decide requests for their own department's rooms ----------------
-CS_STAFF = {**STAFF, "user_id": "staff-cs", "department": "Computer Science"}
+# ---------------- senior staff decide requests for their own department's rooms ----------------
+CS_STAFF = {**STAFF, "user_id": "staff-cs", "department": "Computer Science", "is_senior": True, "senior": True}
+CS_JUNIOR = {**STAFF, "user_id": "staff-cs2", "department": "Computer Science", "is_senior": False}
 
 
 def _request_for(room_dept, owner="student-2"):
@@ -3116,3 +3117,104 @@ def test_staff_see_requests_in_their_menu(client, sign_in_as, monkeypatch):
     monkeypatch.setattr(main, "list_pending", lambda: [_request_for("Computer Science")])
     assert main._nav_badges(CS_STAFF).get("/requests") == 1
     assert main._nav_badges({**STUDENT}).get("/requests") is None
+
+
+# ---------------- only SENIOR staff decide; they see it on the dashboard and the waitlist ----------------
+def test_staff_who_are_not_senior_cannot_decide_requests(client, sign_in_as, monkeypatch):
+    sign_in_as(CS_JUNIOR)
+    approved, changed = Recorder(True), Recorder()
+    monkeypatch.setattr(main, "get_booking", lambda bid: _request_for("Computer Science"))
+    monkeypatch.setattr(main, "approve_booking", approved)
+    monkeypatch.setattr(main, "set_booking_status", changed)
+    client.post("/bookings/7/status?to=confirmed")
+    client.post("/bookings/7/status?to=declined")
+    assert approved.calls == []
+    assert all(c[1] not in ("confirmed", "declined") for c in changed.calls)
+
+
+def test_staff_who_are_not_senior_have_no_requests_page(client, sign_in_as, monkeypatch):
+    sign_in_as(CS_JUNIOR)
+    assert "Only an admin or senior staff" in where(client.get("/requests"))
+    assert "Only an admin or senior staff" in where(client.post("/requests/approve-all"))
+    monkeypatch.setattr(main, "list_pending", lambda: [_request_for("Computer Science")])
+    assert main._nav_badges({**CS_JUNIOR, "senior": False}).get("/requests") is None
+
+
+def test_requests_menu_item_is_for_senior_staff_only():
+    from ui import _may_see
+    assert _may_see("senior", CS_STAFF)
+    assert not _may_see("senior", {**CS_JUNIOR, "senior": False})
+    assert not _may_see("senior", STUDENT)
+    assert not _may_see("senior", ADMIN)          # admins have Requests under Manage
+
+
+@pytest.fixture
+def quiet_dashboard(monkeypatch):
+    """The reads the dashboard makes for a member of staff, with nothing in them."""
+    monkeypatch.setattr(main, "_my_calendar", lambda session, cal: main.Div("calendar"))
+    monkeypatch.setattr(main, "_popular_now", lambda session: None)
+    monkeypatch.setattr(main, "_hero_status", lambda session: None)
+    monkeypatch.setattr(main, "my_overlaps", lambda *a, **kw: [])
+    monkeypatch.setattr(main, "has_clash", lambda *a, **kw: False)
+
+
+def test_senior_staff_dashboard_has_the_admins_requests_card(client, sign_in_as, monkeypatch, quiet_dashboard):
+    sign_in_as(CS_STAFF)
+    mine = {**_request_for("Computer Science"), "booking_id": 7, "resource_name": "AI Lab 1", "user_name": "Ben Baker"}
+    other = {**_request_for("Media and Communication"), "booking_id": 8, "resource_name": "Camera Kit 9"}
+    monkeypatch.setattr(main, "list_pending", lambda: [mine, other])
+    page = client.get("/").text
+    assert "Waiting for your decision · 1" in page and "AI Lab\xa01" in page and "Camera Kit" not in page
+    assert "/bookings/7/status?to=confirmed&amp;back=/" in page and "/bookings/7/status?to=declined&amp;back=/" in page
+    assert "Computer Science rooms and equipment" in page
+
+
+def test_senior_staff_dashboard_says_when_nothing_is_waiting(client, sign_in_as, monkeypatch, quiet_dashboard):
+    sign_in_as(CS_STAFF)
+    monkeypatch.setattr(main, "list_pending", lambda: [])
+    assert "Nothing waiting. Requests for your department" in client.get("/").text
+
+
+def test_other_staff_dashboard_has_no_requests_card(client, sign_in_as, monkeypatch, quiet_dashboard):
+    sign_in_as(CS_JUNIOR)
+    monkeypatch.setattr(main, "list_pending", lambda: [_request_for("Computer Science")])
+    assert "Waiting for your decision" not in client.get("/").text
+
+
+def _queued(name, who, pos):
+    return {"wait_id": pos, "resource_id": 3, "booking_date": TOMORROW, "start_time": "10:00", "end_time": "12:00",
+            "status": "waiting", "position": pos, "user_name": who, "purpose": "Group project",
+            "resource_name": name, "building": "Engineering", "room_code": "ENG-204", "offer_until": None}
+
+
+def test_senior_staff_see_who_is_waiting_for_their_departments_rooms(client, sign_in_as, monkeypatch):
+    sign_in_as(CS_STAFF)
+    asked = Recorder([_queued("AI Lab 1", "Ben Baker", 1), _queued("AI Lab 1", "Lucy Li", 2)])
+    demand = Recorder([])
+    monkeypatch.setattr(main, "all_waiting", asked)
+    monkeypatch.setattr(main, "waitlist_demand", demand)
+    monkeypatch.setattr(main, "waitlist_odds", lambda ids: {})
+    page = client.get("/waitlist").text
+    assert asked.calls == [("Computer Science",)] and demand.kwargs[0]["department"] == "Computer Science"
+    assert "Waiting for Computer Science rooms" in page and "Ben Baker" in page and "Lucy Li" in page
+    assert "Remove from the queue" not in page          # removing people stays with admins
+    assert "Your own places" in page
+
+
+def test_other_staff_see_only_their_own_waitlist(client, sign_in_as, monkeypatch):
+    sign_in_as(CS_JUNIOR)
+    asked = Recorder([])
+    monkeypatch.setattr(main, "all_waiting", asked)
+    monkeypatch.setattr(main, "waitlist_odds", lambda ids: {})
+    page = client.get("/waitlist").text
+    assert asked.calls == [] and "Waiting for Computer Science rooms" not in page
+
+
+def test_admin_waitlist_still_shows_every_queue(client, sign_in_as, monkeypatch):
+    sign_in_as(ADMIN)
+    asked, demand = Recorder([_queued("AI Lab 1", "Ben Baker", 1)]), Recorder([])
+    monkeypatch.setattr(main, "all_waiting", asked)
+    monkeypatch.setattr(main, "waitlist_demand", demand)
+    page = client.get("/waitlist").text
+    assert asked.calls == [()] and "Everyone waiting" in page and "Remove from the queue" in page
+
