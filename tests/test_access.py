@@ -962,10 +962,16 @@ def test_admin_can_change_anyones_booking(client, editing, sign_in_as, activity)
 
 # ---------------- requests and the activity log ----------------
 @pytest.mark.parametrize("who", [STUDENT, STAFF])
-@pytest.mark.parametrize("path", ["/requests", "/activity", "/blocks"])
+@pytest.mark.parametrize("path", ["/activity", "/blocks"])
 def test_admin_pages_are_admin_only(client, sign_in_as, who, path):
     sign_in_as(who)
     assert NO_ADMIN in where(client.get(path))
+
+
+def test_students_cannot_open_requests(client, sign_in_as):
+    sign_in_as(STUDENT)
+    assert "Only an admin or department staff can do that." in where(client.get("/requests"))
+    assert "Only an admin or department staff can do that." in where(client.post("/requests/approve-all"))
 
 
 def test_requests_page_explains_why_each_needs_approval(client, sign_in_as, monkeypatch):
@@ -2453,7 +2459,7 @@ def test_hover_text_matches_the_panel_for_an_ended_booking():
 
 
 
-# ---- Signed out after 5 minutes of inactivity ----
+# ---- Signed out after 30 minutes of inactivity ----
 
 def _clock(monkeypatch, start=1_000_000.0):
     import time as _t
@@ -2462,15 +2468,15 @@ def _clock(monkeypatch, start=1_000_000.0):
     return now
 
 
-def test_idle_for_five_minutes_signs_you_out(client, sign_in_as, dash, monkeypatch):
+def test_idle_for_thirty_minutes_signs_you_out(client, sign_in_as, dash, monkeypatch):
     now = _clock(monkeypatch)
     sign_in_as(STUDENT)
     assert client.get("/").status_code == 200
-    now[0] += 4 * 60                                       # 4 minutes later: still signed in
+    now[0] += 29 * 60                                      # 29 minutes later: still signed in
     assert client.get("/").status_code == 200
-    now[0] += 4 * 60                                       # each visit restarts the clock
+    now[0] += 29 * 60                                      # each visit restarts the clock
     assert client.get("/").status_code == 200
-    now[0] += 5 * 60 + 1                                   # then just over 5 minutes idle
+    now[0] += 30 * 60 + 1                                  # then just over 30 minutes idle
     r = client.get("/")
     assert r.status_code == 303 and "/signin" in r.headers["location"] and "inactivity" in r.headers["location"]
     assert client.get("/").headers["location"].startswith("/signin")     # really signed out
@@ -2486,8 +2492,8 @@ def test_using_the_page_keeps_you_signed_in(client, sign_in_as, dash, monkeypatc
 
 
 def test_sign_in_page_and_help_say_the_same_time(client):
-    assert "signed out after 5 minutes of inactivity" in client.get("/signin").text
-    assert "signed out after 5 minutes of inactivity" in client.get("/help").text
+    assert "signed out after 30 minutes of inactivity" in client.get("/signin").text
+    assert "signed out after 30 minutes of inactivity" in client.get("/help").text
 
 
 
@@ -3040,3 +3046,73 @@ def test_final_wording_has_no_old_phrases():
     for old in ("e.g. projector", "Show booked rooms too", ": nobody checked in", '"You got it"',
                 "to free the time you do not use", "Unspecified"):
         assert old not in src, old
+
+
+
+# ---------------- staff decide requests for their own department's rooms ----------------
+CS_STAFF = {**STAFF, "user_id": "staff-cs", "department": "Computer Science"}
+
+
+def _request_for(room_dept, owner="student-2"):
+    return {**booking(owner, "pending"), "resource_department": room_dept, "user_department": "Business School",
+            "purpose": "Group project", "university_id": "U2"}
+
+
+@pytest.mark.parametrize("to,expect", [("confirmed", "Request approved."), ("declined", "Request declined.")])
+def test_staff_can_decide_a_request_for_their_departments_room(client, sign_in_as, monkeypatch, activity, to, expect):
+    sign_in_as(CS_STAFF)
+    approved, changed = Recorder(True), Recorder()
+    monkeypatch.setattr(main, "get_booking", lambda bid: _request_for("Computer Science"))
+    monkeypatch.setattr(main, "approve_booking", approved)
+    monkeypatch.setattr(main, "set_booking_status", changed)
+    assert expect in where(client.post(f"/bookings/7/status?to={to}"))
+    assert (approved.calls if to == "confirmed" else [c[:2] for c in changed.calls]) == \
+        ([(7,)] if to == "confirmed" else [(7, "declined")])
+
+
+@pytest.mark.parametrize("room_dept,owner", [
+    ("Media and Communication", "student-2"),          # another department's room
+    ("Library and Learning Resources", "student-2"),   # a shared space: admins only
+    (None, "student-2"),                               # no department at all
+    ("Computer Science", "staff-cs"),                  # their own request
+])
+def test_staff_cannot_decide_other_requests(client, sign_in_as, monkeypatch, room_dept, owner):
+    sign_in_as(CS_STAFF)
+    approved, changed = Recorder(True), Recorder()
+    monkeypatch.setattr(main, "get_booking", lambda bid: _request_for(room_dept, owner))
+    monkeypatch.setattr(main, "approve_booking", approved)
+    monkeypatch.setattr(main, "set_booking_status", changed)
+    client.post("/bookings/7/status?to=confirmed")
+    client.post("/bookings/7/status?to=declined")
+    assert approved.calls == []
+    assert all(c[1] not in ("confirmed", "declined") for c in changed.calls)
+
+
+def test_staff_cannot_cancel_a_confirmed_booking_in_their_department(client, sign_in_as, monkeypatch):
+    sign_in_as(CS_STAFF)
+    changed = Recorder()
+    monkeypatch.setattr(main, "get_booking",
+                        lambda bid: {**booking("student-2"), "resource_department": "Computer Science"})
+    monkeypatch.setattr(main, "set_booking_status", changed)
+    assert "only cancel your own" in where(client.post("/bookings/7/status?to=cancelled"))
+    assert changed.calls == []
+
+
+def test_staff_requests_page_lists_only_their_departments_rooms(client, sign_in_as, monkeypatch):
+    sign_in_as(CS_STAFF)
+    mine = {**_request_for("Computer Science"), "booking_id": 7, "resource_name": "AI Lab 1"}
+    other = {**_request_for("Media and Communication"), "booking_id": 8, "resource_name": "Camera Kit 9"}
+    monkeypatch.setattr(main, "list_pending", lambda: [mine, other])
+    monkeypatch.setattr(main, "list_activity", lambda **kw: [])
+    monkeypatch.setattr(main, "my_overlaps", lambda *a, **kw: [])
+    monkeypatch.setattr(main, "has_clash", lambda *a, **kw: False)
+    monkeypatch.setattr(main, "booking_records", lambda ids: {})
+    page = client.get("/requests").text
+    assert "AI Lab 1" in page and "Camera Kit 9" not in page
+
+
+def test_staff_see_requests_in_their_menu(client, sign_in_as, monkeypatch):
+    sign_in_as(CS_STAFF)
+    monkeypatch.setattr(main, "list_pending", lambda: [_request_for("Computer Science")])
+    assert main._nav_badges(CS_STAFF).get("/requests") == 1
+    assert main._nav_badges({**STUDENT}).get("/requests") is None
