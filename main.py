@@ -68,7 +68,7 @@ logger = logging.getLogger(__name__)
 PUBLIC_PATHS = [r"/signin", r"/help", r"/favicon\.ico"]
 
 
-IDLE_MINUTES = 5          # signed out after this long without using the app (shared library PCs)
+IDLE_MINUTES = 30         # signed out after this long without using the app (shared library PCs)
 ui.IDLE_SECONDS = IDLE_MINUTES * 60
 
 
@@ -217,6 +217,28 @@ def admin_only(session, redirect_to="/"):
     if not is_admin(session):
         return go(redirect_to, "Only an admin can do that.", "error")
     return None
+
+
+def can_decide(session, booking):
+    """Who may approve or decline a request: an admin, or a member of staff
+    when the room or equipment belongs to their own department (senior staff
+    look after their department's rooms, so admins need not handle every
+    request). Never their own request, and never a shared space, which has
+    no department to look after it."""
+    if is_admin(session):
+        return True
+    if _role(session) != "staff":
+        return False
+    dept = booking.get("resource_department")
+    me = (session.get("user") or {}).get("user_id")
+    return (bool(dept) and dept not in SHARED_DEPARTMENTS and dept == _department(session)
+            and booking.get("user_id") != me)
+
+
+def _my_requests_to_decide(session, pending):
+    """The requests this person may decide: all of them for an admin, only
+    their department's rooms for staff."""
+    return pending if is_admin(session) else [b for b in pending if can_decide(session, b)]
 
 
 def _department(session):
@@ -2211,7 +2233,15 @@ def _nav_badges(user):
         return {}
     if user.get("role") != "admin":
         n = len(_live_offers(user))
-        return {"/waitlist": n} if n else {}
+        out = {"/waitlist": n} if n else {}
+        if user.get("role") == "staff":
+            try:
+                mine = _my_requests_to_decide({"user": user}, list_pending())
+            except Exception:
+                mine = []
+            if mine:
+                out["/requests"] = len(mine)
+        return out
     try:
         n = count_all_pending()
     except Exception:
@@ -2320,7 +2350,7 @@ def _slot_check(session, r, d, start, end, exclude_id=None, before=None, owner_r
         notice,
         Div(Strong("This will need admin approval"),
             Span(f' {r["resource_name"]} belongs to {r["department"]}. Say in Purpose why you need it; '
-                 "an admin will approve or decline the request."),
+                 "an admin or a member of staff from that department will approve or decline the request."),
             cls="alert warn overlap") if needs and not held else None,
         id="slot-check", data_request="1" if (held or needs) else "", cls="slot-check")
 
@@ -2512,7 +2542,7 @@ def post(session, resource_id: str = "", booking_date: str = "", start_time: str
                   ", an admin needs to approve this one. It is not reserved until they do.", "info")
     if other_dept:
         return go("/bookings", f'Request sent. {resource["resource_name"]} belongs to {resource["department"]}, '
-                  "so an admin needs to approve it. It is not reserved until they do.", "info")
+                  "so an admin or a member of its staff needs to approve it. It is not reserved until they do.", "info")
     return go("/bookings", "Booking confirmed.")
 
 
@@ -2861,8 +2891,10 @@ def post(bid: int, session, to: str = "cancelled", back: str = "/bookings", note
                      booking_id=bid)
         return go(back, f'Block removed. {booking["resource_name"]} can be booked again '
                   f'{booking["start_time"]}–{booking["end_time"]} on {_pretty_date(booking["booking_date"])}.')
-    if not is_admin(session):
+    deciding = was_request and to in ("confirmed", "declined") and can_decide(session, booking)
+    if not is_admin(session) and not deciding:
         # Students and staff may only cancel their own upcoming bookings, or withdraw their own requests.
+        # (Staff may also approve or decline requests for their own department's rooms, below.)
         if (booking["user_id"] != user["user_id"] or to != "cancelled"
                 or booking["status"] not in ("confirmed", "pending")):
             return go(back, "You can only cancel your own upcoming bookings.", "error")
@@ -2873,7 +2905,8 @@ def post(bid: int, session, to: str = "cancelled", back: str = "/bookings", note
             _freed(booking["resource_id"], booking["booking_date"])
         return go(back, "Request withdrawn." if was_request else "Booking cancelled.")
 
-    # Admins. Approving and declining only make sense for a request.
+    # Admins, and staff deciding a request for their department's room.
+    # Approving and declining only make sense for a request.
     if to in ("confirmed", "declined") and not was_request:
         return go(back, "Only a request awaiting approval can be approved or declined.", "error")
     if was_request and to not in ("confirmed", "declined", "cancelled"):
@@ -2889,7 +2922,8 @@ def post(bid: int, session, to: str = "cancelled", back: str = "/bookings", note
     set_booking_status(bid, to, note=reason if to == "declined" else None)
     log_activity(user["user_id"], {"declined": "request.declined", "cancelled": "booking.cancelled",
                                    "completed": "booking.completed", "no_show": "booking.no_show"}.get(to, "booking." + to),
-                 _what(booking, user["user_id"]) + (" · by an admin" if booking["user_id"] != user["user_id"] else "")
+                 _what(booking, user["user_id"]) + ((" · by an admin" if is_admin(session) else " · by department staff")
+                    if booking["user_id"] != user["user_id"] else "")
                  + (f" · {reason}" if reason else ""), booking_id=bid)
     if to in ("cancelled", "completed", "no_show") and not was_request:
         _freed(booking["resource_id"], booking["booking_date"])
@@ -3604,13 +3638,13 @@ def _decline_box(b, back):
 
 @rt("/requests")
 def get(session, reason: str = "", msg: str = "", kind: str = "info"):
-    guard = admin_only(session, "/")
-    if guard:
-        return guard
+    if not is_staff(session):
+        return go("/", "Only an admin or department staff can do that.", "error")
     _sweep_no_shows()
     reason = reason if reason in REQUEST_REASONS else ""
     back = "/requests" + (f"?reason={reason}" if reason else "")
     got = _together(pending=list_pending, decided=lambda: list_activity(kind="request", limit=30))
+    got["pending"] = _my_requests_to_decide(session, got["pending"])
     review = _request_review(got["pending"])
     old = {b["booking_id"] for b in _old_requests(got["pending"])}
     counts = {"": len(review), "second": sum(bool(r["others"]) for r in review),
@@ -3710,6 +3744,9 @@ def get(session, reason: str = "", msg: str = "", kind: str = "info"):
     decided = [a for a in got["decided"]
                if a["action"] in ("request.approved", "request.declined", "request.expired")][:10]
     booked = {x["booking_id"]: x for x in bookings_by_ids([a["booking_id"] for a in decided if a.get("booking_id")])}
+    if not is_admin(session):   # staff see decisions about their own department's rooms only
+        decided = [a for a in decided if a.get("booking_id") in booked
+                   and booked[a["booking_id"]].get("resource_department") == _department(session)]
 
     def decided_row(a):
         """Every row in one format, built from the booking itself: 'Room · Day date time–time (for Name)',
@@ -3740,11 +3777,10 @@ def get(session, reason: str = "", msg: str = "", kind: str = "info"):
 
 @rt("/requests/approve-all")
 def post(session):
-    guard = admin_only(session, "/requests")
-    if guard:
-        return guard
+    if not is_staff(session):
+        return go("/", "Only an admin or department staff can do that.", "error")
     user = current_user(session)
-    review = _request_review(list_pending())
+    review = _request_review(_my_requests_to_decide(session, list_pending()))
     done = skipped = 0
     for r in review:
         if r["taken"] or r["clashes"]:
@@ -5268,7 +5304,7 @@ def get(session):
     who = [
         ("That a room is booked at a time", "Everyone's", "Everyone's", "Everyone's"),
         ("Who booked it, and why", "Their own only", "Everyone's", "Everyone's"),
-        ("Requests waiting for approval", "Their own only", "Their own only", "Everyone's"),
+        ("Requests waiting for approval", "Their own only", "Their own, and requests for their department's rooms", "Everyone's"),
         ("Why a room is out of use", "Everyone's", "Everyone's", "Everyone's"),
         ("The screen by the room", "Free or in use, never who booked it", "The same", "The same"),
         ("Reports and the activity log", "No", "No", "Yes"),
@@ -5333,7 +5369,9 @@ def get(session):
                               rules), cls="help-rules")),
         section("approval", title["approval"],
                 Ul(Li("Holding two rooms at the same time, or booking a room that belongs to another department, "
-                      "sends a request to an admin instead of booking straight away."),
+                      "sends a request instead of booking straight away."),
+                   Li("An admin decides requests. For a room or equipment that belongs to a department, "
+                      "a member of that department's staff can approve or decline the request too."),
                    Li("Open to everyone: rooms owned by " + " and ".join(SHARED_DEPARTMENTS) + ". Other "
                       "departments' rooms need approval unless they are yours."),
                    Li("Say why in Purpose. A request does not hold the room until it is approved."),

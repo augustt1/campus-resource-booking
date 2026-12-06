@@ -15,7 +15,7 @@ sessions and group-work spaces). Built with Python, FastHTML and a Supabase
   | Book, change, cancel, check in/out of **own** bookings | ✓ | ✓ | |
   | See who booked a slot, today's schedule | | ✓ | ✓ |
   | Cancel or complete **anyone's** booking | | | ✓ |
-  | Approve or decline requests | | | ✓ |
+  | Approve or decline requests | | own department's rooms | ✓ |
   | Add, edit or delete resources | | | ✓ |
   | Reports and analytics | | | ✓ |
   | Block a resource (maintenance, exams, events) | | | ✓ |
@@ -69,7 +69,7 @@ sessions and group-work spaces). Built with Python, FastHTML and a Supabase
 
   The booking form greys out resources that are closed at the chosen time or
   whose limit the slot would break.
-- **Requests that an admin approves** — a booking becomes a request (it does
+- **Requests that an admin (or the room's department staff) approves** — a booking becomes a request (it does
   not reserve the slot) when the person already holds another resource at that
   time, or when the resource belongs to another department (e.g. a Business
   School student asking for a Computer Science AI lab). Library resources are

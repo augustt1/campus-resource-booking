@@ -18,6 +18,7 @@ NAV = [
     ("Bookings", "all", [
         ("/bookings", "My bookings", "all"),
         ("/waitlist", "Waitlist", "member"),
+        ("/requests", "Requests", "staff"),
     ]),
     ("Manage", "admin", [
         ("/requests", "Requests", "admin"),
@@ -2260,7 +2261,7 @@ def DepartmentNotice():
     return Div(
         Strong("This will need admin approval"),
         Span("This resource belongs to another department. Say in Purpose why you need it; "
-             "an admin will approve or decline the request."),
+             "an admin or a member of staff from that department will approve or decline the request."),
         cls="alert warn overlap", id="dept-notice", role="status", hidden=True,
     )
 
